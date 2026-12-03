@@ -14,16 +14,22 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
     render::require_confirmation_possible(assume_yes)?;
     let mut handle = AlpmHandle::new()?;
 
-    let mut targets: Vec<String> = Vec::new();
+    let mut targets: Vec<(String, String)> = Vec::new();
     let mut local: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for name in packages {
         if std::path::Path::new(name).is_file() && name.contains(".pkg.tar.") {
             local.push(name.clone());
-        } else if handle.find_sync_pkg(name).is_some() {
-            targets.push(name.clone());
         } else {
-            missing.push(name.clone());
+            let found = handle.resolve_target(name);
+            if found.is_empty() {
+                missing.push(name.clone());
+            }
+            for pair in found {
+                if !targets.contains(&pair) {
+                    targets.push(pair);
+                }
+            }
         }
     }
     if !missing.is_empty() {
@@ -42,18 +48,19 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
     let h = &mut handle.handle;
 
     transaction::trans_init(h, alpm::TransFlag::NONE)?;
-    for name in &targets {
+    for (repo, name) in &targets {
         let mut found = false;
         for db in h.syncdbs() {
+            if db.name() != repo.as_str() { continue; }
             if let Ok(pkg) = db.pkg(name.as_str()) {
                 h.trans_add_pkg(pkg).map_err(|e| anyhow::anyhow!("add '{name}': {}", e.error))?;
                 found = true;
-                break;
             }
+            break;
         }
         if !found { return Err(anyhow::anyhow!("package '{name}' disappeared")); }
     }
-    let mut explicit = targets.clone();
+    let mut explicit: Vec<String> = targets.iter().map(|(_, name)| name.clone()).collect();
     for (index, path) in local.iter().enumerate() {
         let source = std::path::Path::new(path);
         let meta = std::fs::metadata(source)

@@ -41,7 +41,7 @@ fn print_pkg_info(pkg: &alpm::Package, num: usize) {
     let desc = draw::sanitize(pkg.desc().unwrap_or("(no description)"));
     let url = draw::sanitize(pkg.url().unwrap_or(""));
     let arch = draw::sanitize(pkg.arch().unwrap_or("unknown"));
-    let licenses: Vec<String> = pkg.licenses().iter().map(|l| draw::sanitize(l)).collect();
+    let licenses: Vec<String> = pkg.licenses().iter().map(draw::sanitize).collect();
     let install_date_str = pkg.install_date().map(|ts| {
         chrono::DateTime::from_timestamp(ts, 0)
             .map(|dt| dt.format("%a %d %b %Y %H:%M:%S UTC").to_string())
@@ -65,10 +65,10 @@ fn print_pkg_info(pkg: &alpm::Package, num: usize) {
     let depends: Vec<String> = deps_to_strings(pkg.depends());
     add_deps(&mut lines, &style::bold("Depends:").to_string(), &depends);
 
-    let required_by: Vec<String> = pkg.required_by().iter().map(|s| draw::sanitize(s)).collect();
+    let required_by: Vec<String> = pkg.required_by().iter().map(draw::sanitize).collect();
     add_deps(&mut lines, &style::bold("Required By:").to_string(), &required_by);
 
-    let optional_for: Vec<String> = pkg.optional_for().iter().map(|s| draw::sanitize(s)).collect();
+    let optional_for: Vec<String> = pkg.optional_for().iter().map(draw::sanitize).collect();
     add_deps(&mut lines, &style::bold("Optional For:").to_string(), &optional_for);
 
     let conflicts: Vec<String> = deps_to_strings(pkg.conflicts());

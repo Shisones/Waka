@@ -30,13 +30,14 @@ fn main() {
         hash = Some(h);
     }
 
-    if let (Some(distance), Some(hash)) = (distance, hash) {
-        if distance.chars().all(|c| c.is_ascii_digit()) && hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            println!("cargo:rustc-env=WAKA_GIT_DISTANCE={distance}");
-            println!("cargo:rustc-env=WAKA_GIT_HASH={hash}");
-            if !overridden && dirty() {
-                println!("cargo:rustc-env=WAKA_DIRTY=1");
-            }
+    if let (Some(distance), Some(hash)) = (distance, hash)
+        && distance.chars().all(|c| c.is_ascii_digit())
+        && hash.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        println!("cargo:rustc-env=WAKA_GIT_DISTANCE={distance}");
+        println!("cargo:rustc-env=WAKA_GIT_HASH={hash}");
+        if !overridden && dirty() {
+            println!("cargo:rustc-env=WAKA_DIRTY=1");
         }
     }
 }

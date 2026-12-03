@@ -127,7 +127,7 @@ pub fn bar_line(name: &str, dl: i64, tot: i64, max_nw: usize, max_sw: usize, w: 
         name_prefix
     };
     let name_w = draw::display_width(&name_prefix);
-    let max_bar = ((w as f64 * 0.25) as usize).min(50).max(1);
+    let max_bar = ((w as f64 * 0.25) as usize).clamp(1, 50);
 
     if show_size {
         let bar_space = w.saturating_sub(name_w + size_w + 4);

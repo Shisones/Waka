@@ -2,8 +2,8 @@ use clap::{CommandFactory, FromArgMatches};
 use waka::cli::Cli;
 
 fn main() {
-    let lock_path = waka::constants::lock_file();
     ctrlc::set_handler(move || {
+        let lock_path = waka::constants::lock_file();
         if waka::alpm::transaction::interrupt_active() {
             return;
         }

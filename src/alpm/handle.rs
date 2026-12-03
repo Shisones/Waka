@@ -23,37 +23,40 @@ pub struct AlpmHandle {
 
 impl AlpmHandle {
     pub fn new() -> Result<Self> {
-        let db = constants::db_path();
-        let db_str = db.to_str().context("db path contains non-UTF8 characters")?;
-        let mut handle = alpm::Alpm::new("/", db_str)
+        Self::with_conf(&constants::pacman_conf())
+    }
+
+    pub fn with_conf(conf_path: &std::path::Path) -> Result<Self> {
+        let content = Self::read_conf_file(conf_path)?;
+        let paths = conf::PacmanPaths::parse(&content);
+        constants::set_paths(paths.clone());
+        let mut handle = alpm::Alpm::new(paths.root.as_str(), paths.db_path.as_str())
             .map_err(|e| anyhow::anyhow!("failed to init alpm: {e}"))?;
 
         handle.set_dbext(".db");
 
-        if let Some(gpg) = constants::gpg_dir().to_str() {
-            if let Err(e) = handle.set_gpgdir(gpg) {
-                eprintln!("  {} set_gpgdir failed: {e}", crate::display::style::yellow("warn"));
+        if let Err(e) = handle.set_gpgdir(paths.gpg_dir.as_str()) {
+            eprintln!("  {} set_gpgdir failed: {e}", crate::display::style::yellow("warn"));
+        }
+        if let Err(e) = handle.set_logfile(paths.log_file.as_str()) {
+            eprintln!("  {} set_logfile failed: {e}", crate::display::style::yellow("warn"));
+        }
+        if let Err(e) = handle.set_cachedirs(std::iter::once(paths.cache_dir.as_str())) {
+            eprintln!("  {} set_cachedirs failed: {e}", crate::display::style::yellow("warn"));
+        }
+        for dir in &paths.hook_dirs {
+            if let Err(e) = handle.add_hookdir(dir.as_str()) {
+                eprintln!("  {} add_hookdir('{dir}') failed: {e}", crate::display::style::yellow("warn"));
             }
         }
-        if let Some(log) = constants::pacman_log().to_str() {
-            if let Err(e) = handle.set_logfile(log) {
-                eprintln!("  {} set_logfile failed: {e}", crate::display::style::yellow("warn"));
-            }
-        }
-        if let Some(cache) = constants::cache_dir().to_str() {
-            if let Err(e) = handle.set_cachedirs(std::iter::once(cache)) {
-                eprintln!("  {} set_cachedirs failed: {e}", crate::display::style::yellow("warn"));
-            }
-        }
-        handle.set_parallel_downloads(5);
+        handle.set_parallel_downloads(1);
 
-        let hold_pkgs = Self::configure_from_file(&mut handle)?;
+        let hold_pkgs = Self::configure_from_file(&mut handle, &content)?;
 
         Ok(AlpmHandle { handle, hold_pkgs })
     }
 
-    fn configure_from_file(handle: &mut alpm::Alpm) -> Result<Vec<String>> {
-        let content = Self::read_conf_file(&constants::pacman_conf())?;
+    fn configure_from_file(handle: &mut alpm::Alpm, content: &str) -> Result<Vec<String>> {
         let mut current: Option<String> = None;
         let mut servers: Vec<String> = Vec::new();
         let mut include_paths: Vec<String> = Vec::new();
@@ -105,11 +108,10 @@ impl AlpmHandle {
         if let Err(e) = handle.set_remote_file_siglevel(remote_sig) {
             eprintln!("  {} set_remote_file_siglevel failed: {e}", crate::display::style::yellow("warn"));
         }
-        if !opts.cache_dirs.is_empty() {
-            if let Err(e) = handle.set_cachedirs(opts.cache_dirs.iter().map(|s| s.as_str())) {
+        if !opts.cache_dirs.is_empty()
+            && let Err(e) = handle.set_cachedirs(opts.cache_dirs.iter().map(|s| s.as_str())) {
                 eprintln!("  {} set_cachedirs from config failed: {e}", crate::display::style::yellow("warn"));
             }
-        }
         if opts.architectures.is_empty() {
             if let Err(e) = handle.set_architectures(std::iter::once(std::env::consts::ARCH)) {
                 eprintln!("  {} set_architectures failed: {e}", crate::display::style::yellow("warn"));
@@ -183,8 +185,8 @@ impl AlpmHandle {
                 }
             }
         } else if let Some(v) = conf::option_value(line, "Include") {
-            if depth < 8 {
-                if let Ok(lines) = Self::resolve_include(v) {
+            if depth < 8
+                && let Ok(lines) = Self::resolve_include(v) {
                     for nested in lines {
                         let nested = nested.trim();
                         if nested.is_empty() || nested.starts_with('#') {
@@ -193,7 +195,6 @@ impl AlpmHandle {
                         Self::apply_options_line(handle, nested, opts, depth + 1);
                     }
                 }
-            }
         } else {
             Self::handle_option(handle, line);
         }
@@ -288,22 +289,22 @@ impl AlpmHandle {
     }
 
     fn handle_option(handle: &mut alpm::Alpm, line: &str) {
-        if let Some(v) = conf::option_value(line, "DownloadUser") {
-            if let Err(e) = handle.set_sandbox_user(Some(v)) {
+        if line == "CheckSpace" {
+            handle.set_check_space(true);
+        }
+        if let Some(v) = conf::option_value(line, "DownloadUser")
+            && let Err(e) = handle.set_sandbox_user(Some(v)) {
                 eprintln!("  {} set_sandbox_user failed: {e}", crate::display::style::yellow("warn"));
             }
-        }
-        if let Some(rest) = line.strip_prefix("DisableSandbox") {
-            if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('=') {
+        if let Some(rest) = line.strip_prefix("DisableSandbox")
+            && (rest.is_empty() || rest.starts_with(' ') || rest.starts_with('=')) {
                 handle.set_disable_sandbox_filesystem(true);
                 handle.set_disable_sandbox_syscalls(true);
             }
-        }
-        if let Some(v) = conf::option_value(line, "ParallelDownloads") {
-            if let Ok(n) = v.parse::<u32>() {
+        if let Some(v) = conf::option_value(line, "ParallelDownloads")
+            && let Ok(n) = v.parse::<u32>() {
                 handle.set_parallel_downloads(n);
             }
-        }
     }
 
     fn handle_repo_line(line: &str, servers: &mut Vec<String>) {
@@ -315,8 +316,8 @@ impl AlpmHandle {
     fn finalize_prev_db(handle: &mut alpm::Alpm, current: &Option<String>, servers: &[String],
                         db_sig: &HashMap<String, String>, db_usage: &HashMap<String, alpm::Usage>,
                         opts: &Options, include_paths: &[String]) -> Result<()> {
-        if let Some(name) = current {
-            if name != "options" {
+        if let Some(name) = current
+            && name != "options" {
                 let mut final_servers = servers.to_vec();
                 for inc in include_paths {
                     Self::resolve_include_servers(inc, &mut final_servers, 0);
@@ -329,7 +330,6 @@ impl AlpmHandle {
                 let arch = opts.architectures.first().map(String::as_str).unwrap_or(std::env::consts::ARCH);
                 Self::finalize_db(handle, name, &final_servers, sig, usage, arch)?;
             }
-        }
         Ok(())
     }
 
@@ -337,11 +337,10 @@ impl AlpmHandle {
                    usage: Option<alpm::Usage>, arch: &str) -> Result<()> {
         let db = handle.register_syncdb_mut(name, sig)
             .with_context(|| format!("Failed to register db '{name}'"))?;
-        if let Some(usage) = usage {
-            if let Err(e) = db.set_usage(usage) {
+        if let Some(usage) = usage
+            && let Err(e) = db.set_usage(usage) {
                 eprintln!("  {} set_usage('{name}') failed: {e}", crate::display::style::yellow("warn"));
             }
-        }
         for s in servers {
             let expanded = s.replace("$repo", name).replace("$arch", arch);
             db.add_server(expanded.as_str())
@@ -352,6 +351,40 @@ impl AlpmHandle {
 
     pub fn find_local_pkg(&self, name: &str) -> Option<&alpm::Package> {
         self.handle.localdb().pkg(name).ok()
+    }
+
+    /// Resolve an install target to `(repo, package)` pairs the way pacman
+    /// does: `repo/pkg`, then a package name or provider, then a group.
+    /// An empty result means the target does not exist.
+    pub fn resolve_target(&self, target: &str) -> Vec<(String, String)> {
+        let dbs = self.handle.syncdbs();
+        if let Some((repo, name)) = target.split_once('/') {
+            return dbs
+                .iter()
+                .find(|db| db.name() == repo)
+                .and_then(|db| db.pkg(name).ok().map(|_| vec![(repo.to_string(), name.to_string())]))
+                .unwrap_or_default();
+        }
+        for db in dbs {
+            if db.pkg(target).is_ok() {
+                return vec![(db.name().to_string(), target.to_string())];
+            }
+        }
+        if let Some(pkg) = dbs.find_satisfier(target)
+            && let Some(db) = pkg.db() {
+                return vec![(db.name().to_string(), pkg.name().to_string())];
+            }
+        let mut found: Vec<(String, String)> = Vec::new();
+        for db in dbs {
+            if let Ok(group) = db.group(target) {
+                for pkg in group.packages() {
+                    if !found.iter().any(|(_, name)| name == pkg.name()) {
+                        found.push((db.name().to_string(), pkg.name().to_string()));
+                    }
+                }
+            }
+        }
+        found
     }
 
     pub fn find_sync_pkg(&self, name: &str) -> Option<&alpm::Package> {

@@ -76,3 +76,50 @@ fn repo_level_applies_on_top_of_global() {
     assert!(!never.contains(SigLevel::PACKAGE));
     assert!(!never.contains(SigLevel::DATABASE));
 }
+
+use waka::alpm::conf::PacmanPaths;
+
+#[test]
+fn paths_default_when_unset() {
+    let paths = PacmanPaths::parse("[options]\nParallelDownloads = 5\n");
+    assert_eq!(paths.root, "/");
+    assert_eq!(paths.db_path, "/var/lib/pacman/");
+    assert_eq!(paths.log_file, "/var/log/pacman.log");
+    assert_eq!(paths.gpg_dir, "/etc/pacman.d/gnupg/");
+    assert_eq!(paths.cache_dir, "/var/cache/pacman/pkg/");
+}
+
+#[test]
+fn paths_follow_conf() {
+    let paths = PacmanPaths::parse(
+        "[options]\nRootDir = /mnt\nDBPath = /db/\nLogFile = /l.log\nGPGDir = /gpg/\n",
+    );
+    assert_eq!(paths.root, "/mnt");
+    assert_eq!(paths.db_path, "/db/");
+    assert_eq!(paths.log_file, "/l.log");
+    assert_eq!(paths.gpg_dir, "/gpg/");
+}
+
+#[test]
+fn unset_paths_default_under_root_dir() {
+    let paths = PacmanPaths::parse("[options]\nRootDir = /mnt\n");
+    assert_eq!(paths.db_path, "/mnt/var/lib/pacman/");
+    assert_eq!(paths.cache_dir, "/mnt/var/cache/pacman/pkg/");
+}
+
+#[test]
+fn path_directives_outside_options_are_ignored() {
+    let paths = PacmanPaths::parse("[core]\nDBPath = /nope/\n");
+    assert_eq!(paths.db_path, "/var/lib/pacman/");
+}
+
+#[test]
+fn hookdir_defaults_to_etc_hooks() {
+    assert_eq!(PacmanPaths::parse("[options]\n").hook_dirs, vec!["/etc/pacman.d/hooks/"]);
+}
+
+#[test]
+fn hookdir_follows_conf_in_order() {
+    let paths = PacmanPaths::parse("[options]\nHookDir = /a/\nHookDir = /b/\n");
+    assert_eq!(paths.hook_dirs, vec!["/a/", "/b/"]);
+}

@@ -65,3 +65,73 @@ pub fn apply_siglevel(mut level: SigLevel, val: &str) -> SigLevel {
 pub fn parse_siglevel(val: &str) -> SigLevel {
     apply_siglevel(default_siglevel(), val)
 }
+
+/// Directory settings from the `[options]` section of pacman.conf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacmanPaths {
+    pub root: String,
+    pub db_path: String,
+    pub log_file: String,
+    pub gpg_dir: String,
+    pub cache_dir: String,
+    pub hook_dirs: Vec<String>,
+}
+
+fn under(root: &str, rel: &str) -> String {
+    format!("{}/{}", root.trim_end_matches('/'), rel)
+}
+
+impl PacmanPaths {
+    /// Read the path directives. Unset directories default under `RootDir`
+    /// like pacman does; `HookDir` is always an absolute path.
+    pub fn parse(content: &str) -> Self {
+        let mut root = None;
+        let mut db_path = None;
+        let mut log_file = None;
+        let mut gpg_dir = None;
+        let mut hook_dirs = Vec::new();
+        let mut in_options = false;
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                in_options = &line[1..line.len() - 1] == "options";
+                continue;
+            }
+            if !in_options {
+                continue;
+            }
+            if let Some(v) = option_value(line, "RootDir") {
+                root = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "DBPath") {
+                db_path = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "LogFile") {
+                log_file = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "GPGDir") {
+                gpg_dir = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "HookDir") {
+                hook_dirs.push(v.to_string());
+            }
+        }
+        let root = root.unwrap_or_else(|| "/".to_string());
+        if hook_dirs.is_empty() {
+            hook_dirs.push(under(&root, "etc/pacman.d/hooks/"));
+        }
+        PacmanPaths {
+            db_path: db_path.unwrap_or_else(|| under(&root, "var/lib/pacman/")),
+            log_file: log_file.unwrap_or_else(|| under(&root, "var/log/pacman.log")),
+            gpg_dir: gpg_dir.unwrap_or_else(|| under(&root, "etc/pacman.d/gnupg/")),
+            cache_dir: under(&root, "var/cache/pacman/pkg/"),
+            hook_dirs,
+            root,
+        }
+    }
+}
+
+impl Default for PacmanPaths {
+    fn default() -> Self {
+        Self::parse("")
+    }
+}

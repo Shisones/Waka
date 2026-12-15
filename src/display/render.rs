@@ -143,6 +143,15 @@ impl DownloadState {
     }
 
     pub fn render(&mut self) {
+        self.render_inner(false);
+    }
+
+    /// Draw immediately without applying the 50ms frame throttle.
+    pub fn render_force(&mut self) {
+        self.render_inner(true);
+    }
+
+    fn render_inner(&mut self, force: bool) {
         let now = Instant::now();
         if !std::io::stdout().is_terminal() {
             for entry in self.pending_log() {
@@ -169,7 +178,7 @@ impl DownloadState {
                 self.rendered = 0;
             }
         }
-        if now.duration_since(self.last_render).as_millis() < 50 { return; }
+        if !force && now.duration_since(self.last_render).as_millis() < 50 { return; }
         self.last_render = now;
         let tty = std::io::stdout().is_terminal();
         if tty {
@@ -211,8 +220,7 @@ impl DownloadState {
         if self.total_files > 0 {
             // Show the completed bar before the install phase.
             self.complete_download();
-            self.last_render = Instant::now() - std::time::Duration::from_millis(100);
-            self.render();
+            self.render_force();
             self.rendered = 0;
             println!();
             println!(" {}", style::bold("Done downloading, proceeding with installation"));

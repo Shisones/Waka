@@ -1,9 +1,10 @@
 pub mod autoremove;
 pub mod clean;
-pub(crate) mod common;
+pub mod common;
 pub mod fetch;
 pub mod history;
 pub mod install;
+pub mod mark;
 pub mod remove;
 pub mod update;
 pub mod upgrade;

@@ -3,10 +3,16 @@ use crate::commands::common::{commit_epilogue, detail_from_prep_err};
 use crate::config::Config;
 use crate::display::summary::show_install_summary;
 use crate::display::{render, style};
+use crate::history::TransactionSnapshot;
 use crate::sys::require_root;
 use anyhow::Result;
 
-pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
+fn is_local_archive(name: &str) -> bool {
+    std::path::Path::new(name).is_file()
+        && (name.contains(".pkg.tar.") || name.ends_with(".pkg.tar"))
+}
+
+pub fn run(packages: &[String], needed: bool, asdeps: bool, assume_yes: bool) -> Result<()> {
     if packages.is_empty() { return Err(anyhow::anyhow!("no packages specified")); }
     require_root()?;
     let config = Config::load()?;
@@ -18,17 +24,38 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
     let mut local: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for name in packages {
-        if std::path::Path::new(name).is_file() && name.contains(".pkg.tar.") {
+        if is_local_archive(name) {
             local.push(name.clone());
-        } else {
-            let found = handle.resolve_target(name);
-            if found.is_empty() {
-                missing.push(name.clone());
-            }
-            for pair in found {
+            continue;
+        }
+        // Prompt when a virtual provide has multiple providers and no exact match exists.
+        if !name.contains('/') && handle.find_sync_pkg(name).is_none() {
+            let providers = handle.find_providers(name);
+            if providers.len() > 1 {
+                let idx = if assume_yes {
+                    0
+                } else {
+                    let options: Vec<String> = providers
+                        .iter()
+                        .map(|(repo, pkg, ver)| format!("{repo}/{pkg} {ver}"))
+                        .collect();
+                    render::select(&format!("\n Providers for {name}:"), &options, 0)
+                };
+                let (repo, pkg, _) = &providers[idx];
+                let pair = (repo.clone(), pkg.clone());
                 if !targets.contains(&pair) {
                     targets.push(pair);
                 }
+                continue;
+            }
+        }
+        let found = handle.resolve_target(name);
+        if found.is_empty() {
+            missing.push(name.clone());
+        }
+        for pair in found {
+            if !targets.contains(&pair) {
+                targets.push(pair);
             }
         }
     }
@@ -43,17 +70,28 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
     }
 
     let local_level = handle.handle.local_file_siglevel();
-    // Stage local archives so the loaded bytes cannot change.
     let staging = tempfile::tempdir()?;
     let h = &mut handle.handle;
 
-    transaction::trans_init(h, alpm::TransFlag::NONE)?;
+    let mut flags = alpm::TransFlag::NONE;
+    if needed {
+        flags |= alpm::TransFlag::NEEDED;
+    }
+    if asdeps {
+        flags |= alpm::TransFlag::ALL_DEPS;
+    }
+
+    let mut tx = transaction::start_trans(h, flags)?;
     for (repo, name) in &targets {
         let mut found = false;
-        for db in h.syncdbs() {
+        for db in tx.syncdbs() {
             if db.name() != repo.as_str() { continue; }
             if let Ok(pkg) = db.pkg(name.as_str()) {
-                h.trans_add_pkg(pkg).map_err(|e| anyhow::anyhow!("add '{name}': {}", e.error))?;
+                match tx.trans_add_pkg(pkg) {
+                    Ok(()) => {}
+                    Err(e) if needed && e.error == alpm::Error::PkgIgnored => {}
+                    Err(e) => return Err(anyhow::anyhow!("add '{name}': {}", e.error)),
+                }
                 found = true;
             }
             break;
@@ -87,36 +125,45 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
         let staged = staged
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("staged path is not UTF-8"))?;
-        let loaded = h.pkg_load(staged, true, local_level)
+        let loaded = tx.pkg_load(staged, true, local_level)
             .map_err(|e| anyhow::anyhow!("load '{path}': {e}"))?;
         explicit.push(loaded.pkg().name().to_string());
-        h.trans_add_pkg(loaded)
+        tx.trans_add_pkg(loaded)
             .map_err(|e| anyhow::anyhow!("add '{path}': {}", e.error))?;
     }
-    let shared = callbacks::callbacks(h, "Install", assume_yes);
-    let prep_err = match h.trans_prepare() {
+
+    if tx.trans_add().is_empty() {
+        tx.finish();
+        println!("{} All packages are up to date", style::green("\u{2713}"));
+        return Ok(());
+    }
+
+    let shared = callbacks::callbacks(&tx, "Install", assume_yes);
+    let prep_err = match tx.trans_prepare() {
         Ok(_) => None,
         Err(e) => Some((e.error().to_string(), detail_from_prep_err(e))),
     };
     if let Some((msg, detail)) = prep_err {
-        transaction::end_trans(h);
+        tx.finish();
         shared.lock().unwrap().done();
         if let Some(d) = detail { return Err(anyhow::anyhow!("{}: {}", msg, d)); }
         return Err(anyhow::anyhow!("{}", msg));
     }
 
-    let add = h.trans_add();
-    let rm = h.trans_remove();
-    let cachedirs: Vec<String> = h.cachedirs().iter().map(|dir| dir.to_string()).collect();
-    show_install_summary(&add, &rm, &explicit, &cachedirs);
+    let add = tx.trans_add();
+    let rm = tx.trans_remove();
+    let local_db = tx.localdb();
+    let cachedirs: Vec<String> = tx.cachedirs().iter().map(|dir| dir.to_string()).collect();
+    show_install_summary(&add, &rm, local_db, &explicit, &cachedirs);
 
     if !assume_yes && !render::confirm(&style::bold("\n Do you want to continue? [Y/n] ")) {
-        transaction::end_trans(h);
+        tx.finish();
         shared.lock().unwrap().done();
         eprintln!(" {}", style::red("Aborted."));
         return Err(crate::aborted());
     }
 
+    let snapshot = TransactionSnapshot::capture(&tx, &explicit, asdeps);
     let sizes: Vec<(String, i64)> = add
         .iter()
         .map(|pkg| (pkg.name().to_string(), pkg.download_size()))
@@ -126,9 +173,9 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
         state.prepare_download(add.len(), &sizes);
         state.render();
     }
-    transaction::begin_commit(h);
-    let commit_result = h.trans_commit();
-    commit_epilogue(&shared, h, commit_result, "Downloading packages")?;
+    tx.begin_commit();
+    let commit_result = tx.trans_commit();
+    commit_epilogue(&shared, tx, commit_result, "Downloading packages")?;
+    crate::history::record_current(snapshot);
     Ok(())
 }
-

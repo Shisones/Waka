@@ -47,3 +47,16 @@ pub fn lock_file() -> PathBuf {
 pub fn gpg_dir() -> PathBuf {
     PathBuf::from(paths().gpg_dir)
 }
+
+/// Path to Waka's structured transaction history journal.
+pub fn history_file() -> PathBuf {
+    PathBuf::from(paths().history_file)
+}
+
+/// Path to the system mirrorlist.
+pub fn mirrorlist() -> PathBuf {
+    PathBuf::from(format!(
+        "{}/etc/pacman.d/mirrorlist",
+        paths().root.trim_end_matches('/')
+    ))
+}

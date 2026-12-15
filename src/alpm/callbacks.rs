@@ -2,7 +2,7 @@ use crate::display::{draw, format as fmt, render, style};
 use alpm::{DownloadEvent, Event, PackageOperation};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mutex<render::DownloadState>> {
     let shared = Arc::new(Mutex::new(render::DownloadState {
@@ -69,8 +69,7 @@ pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mute
                 state.completed_files += 1;
                 if let Some(name) = state.file_to_pkg.remove(fname) {
                     state.currently_downloading = Some(fname.to_string());
-                    state.last_render = Instant::now() - Duration::from_millis(100);
-                    state.render();
+                    state.render_force();
                     state.completed_downloads.push(name);
                 }
                 state.currently_downloading = state.best_progress();
@@ -231,11 +230,20 @@ pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mute
                 "selected provider"
             }
             Question::ImportKey(mut q) => {
+                let fp = draw::sanitize(q.fingerprint());
+                let uid = draw::sanitize(q.uid());
                 let import = if assume_yes {
                     true
                 } else {
                     pause(arc);
-                    render::confirm(&style::bold("\n Import the required PGP key? [Y/n] "))
+                    let prompt = if !fp.is_empty() && !uid.is_empty() {
+                        format!("\n Import PGP key {fp}, \"{uid}\"? [Y/n] ")
+                    } else if !fp.is_empty() {
+                        format!("\n Import PGP key {fp}? [Y/n] ")
+                    } else {
+                        "\n Import the required PGP key? [Y/n] ".to_string()
+                    };
+                    render::confirm(&style::bold(&prompt))
                 };
                 q.set_import(import);
                 if import { "imported PGP key" } else { "declined PGP key import" }

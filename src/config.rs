@@ -7,10 +7,37 @@ pub(crate) struct Config {
 }
 
 #[derive(Debug, Deserialize)]
-#[derive(Default)]
 pub(crate) struct WakaConfig {
     #[serde(default)]
     pub assume_yes: bool,
+    #[serde(default)]
+    pub auto_remove: bool,
+    #[serde(default)]
+    pub fetch_country: Vec<String>,
+    #[serde(default = "default_fetch_count")]
+    pub fetch_count: usize,
+    #[serde(default = "default_true")]
+    pub fetch_https_only: bool,
+}
+
+fn default_fetch_count() -> usize {
+    5
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for WakaConfig {
+    fn default() -> Self {
+        Self {
+            assume_yes: false,
+            auto_remove: false,
+            fetch_country: Vec::new(),
+            fetch_count: default_fetch_count(),
+            fetch_https_only: true,
+        }
+    }
 }
 
 

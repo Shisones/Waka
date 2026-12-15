@@ -3,11 +3,18 @@ use crate::display::{draw, style};
 use anyhow::Result;
 
 pub fn print_packages(handle: &AlpmHandle, packages: &[String]) -> Result<()> {
+    if packages.is_empty() {
+        return Err(anyhow::anyhow!("no packages specified"));
+    }
     let mut missing: Vec<String> = Vec::new();
     for (i, name) in packages.iter().enumerate() {
-        let pkg = handle
-            .find_local_pkg(name)
-            .or_else(|| handle.find_sync_pkg(name));
+        let pkg = if name.contains('/') {
+            handle.find_sync_pkg(name)
+        } else {
+            handle
+                .find_local_pkg(name)
+                .or_else(|| handle.find_sync_pkg(name))
+        };
 
         match pkg {
             Some(pkg) => print_pkg_info(pkg, i),

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 struct Options {
     default_sig: SigLevel,
-    local_sig: Option<SigLevel>,
-    remote_sig: Option<SigLevel>,
+    local_sig_raw: Vec<String>,
+    remote_sig_raw: Vec<String>,
     cache_dirs: Vec<String>,
     architectures: Vec<String>,
     hold_pkgs: Vec<String>,
@@ -26,9 +26,22 @@ impl AlpmHandle {
         Self::with_conf(&constants::pacman_conf())
     }
 
+    /// Read directory paths from a pacman.conf file (following `[options]`
+    /// includes) and record them in `constants`.
+    pub fn load_paths(conf_path: &std::path::Path) -> Result<conf::PacmanPaths> {
+        let content = Self::read_conf_file(conf_path)?;
+        let paths = conf::PacmanPaths::parse_with_includes(&content, &mut |inc| {
+            Self::resolve_include(inc).unwrap_or_default()
+        });
+        constants::set_paths(paths.clone());
+        Ok(paths)
+    }
+
     pub fn with_conf(conf_path: &std::path::Path) -> Result<Self> {
         let content = Self::read_conf_file(conf_path)?;
-        let paths = conf::PacmanPaths::parse(&content);
+        let paths = conf::PacmanPaths::parse_with_includes(&content, &mut |inc| {
+            Self::resolve_include(inc).unwrap_or_default()
+        });
         constants::set_paths(paths.clone());
         let mut handle = alpm::Alpm::new(paths.root.as_str(), paths.db_path.as_str())
             .map_err(|e| anyhow::anyhow!("failed to init alpm: {e}"))?;
@@ -64,8 +77,8 @@ impl AlpmHandle {
         let mut db_usage: HashMap<String, alpm::Usage> = HashMap::new();
         let mut opts = Options {
             default_sig: conf::default_siglevel(),
-            local_sig: None,
-            remote_sig: None,
+            local_sig_raw: Vec::new(),
+            remote_sig_raw: Vec::new(),
             cache_dirs: Vec::new(),
             architectures: Vec::new(),
             hold_pkgs: Vec::new(),
@@ -100,8 +113,14 @@ impl AlpmHandle {
         if let Err(e) = handle.set_default_siglevel(opts.default_sig) {
             eprintln!("  {} set_default_siglevel failed: {e}", crate::display::style::yellow("warn"));
         }
-        let local_sig = opts.local_sig.unwrap_or(opts.default_sig);
-        let remote_sig = opts.remote_sig.unwrap_or(opts.default_sig);
+        let local_sig = opts
+            .local_sig_raw
+            .iter()
+            .fold(opts.default_sig, |acc, raw| conf::apply_siglevel(acc, raw));
+        let remote_sig = opts
+            .remote_sig_raw
+            .iter()
+            .fold(opts.default_sig, |acc, raw| conf::apply_siglevel(acc, raw));
         if let Err(e) = handle.set_local_file_siglevel(local_sig) {
             eprintln!("  {} set_local_file_siglevel failed: {e}", crate::display::style::yellow("warn"));
         }
@@ -145,9 +164,9 @@ impl AlpmHandle {
         if let Some(v) = conf::option_value(line, "SigLevel") {
             opts.default_sig = conf::apply_siglevel(opts.default_sig, v);
         } else if let Some(v) = conf::option_value(line, "LocalFileSigLevel") {
-            opts.local_sig = Some(conf::apply_siglevel(opts.default_sig, v));
+            opts.local_sig_raw.push(v.to_string());
         } else if let Some(v) = conf::option_value(line, "RemoteFileSigLevel") {
-            opts.remote_sig = Some(conf::apply_siglevel(opts.default_sig, v));
+            opts.remote_sig_raw.push(v.to_string());
         } else if let Some(v) = conf::option_value(line, "CacheDir") {
             opts.cache_dirs.push(v.to_string());
         } else if let Some(v) = conf::option_value(line, "Architecture") {
@@ -292,6 +311,9 @@ impl AlpmHandle {
         if line == "CheckSpace" {
             handle.set_check_space(true);
         }
+        if line == "DisableDownloadTimeout" {
+            handle.set_disable_dl_timeout(true);
+        }
         if let Some(v) = conf::option_value(line, "DownloadUser")
             && let Err(e) = handle.set_sandbox_user(Some(v)) {
                 eprintln!("  {} set_sandbox_user failed: {e}", crate::display::style::yellow("warn"));
@@ -353,29 +375,117 @@ impl AlpmHandle {
         self.handle.localdb().pkg(name).ok()
     }
 
+    fn db_allows_install(db: &alpm::Db) -> bool {
+        match db.usage() {
+            Ok(usage) if !usage.is_empty() => usage.contains(alpm::Usage::INSTALL),
+            _ => true,
+        }
+    }
+
+    /// True if `pkg` matches `IgnorePkg` or `IgnoreGroup` in pacman.conf.
+    pub fn is_ignored(&self, pkg: &alpm::Package) -> bool {
+        if self
+            .handle
+            .ignorepkgs()
+            .iter()
+            .any(|pat| crate::sys::glob_match(pat, pkg.name()))
+        {
+            return true;
+        }
+        for group in pkg.groups() {
+            if self
+                .handle
+                .ignoregroups()
+                .iter()
+                .any(|pat| crate::sys::glob_match(pat, group))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Upgradable `(local, sync)` package pairs, respecting `IgnorePkg`,
+    /// `IgnoreGroup`, and repo priority/usage.
+    pub fn upgradable_packages(&self) -> Vec<(&alpm::Package, &alpm::Package)> {
+        let local = self.handle.localdb();
+        let syncdbs = self.handle.syncdbs();
+        local
+            .pkgs()
+            .iter()
+            .filter_map(|pkg| {
+                let sync_pkg = pkg.sync_new_version(syncdbs)?;
+                if self.is_ignored(sync_pkg) {
+                    None
+                } else {
+                    Some((pkg, sync_pkg))
+                }
+            })
+            .collect()
+    }
+
+    /// All `(repo, name, version)` packages in install-enabled sync DBs that
+    /// satisfy a virtual provide `target` (when no exact package name matches).
+    pub fn find_providers(&self, target: &str) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for db in self.handle.syncdbs() {
+            if !Self::db_allows_install(db) {
+                continue;
+            }
+            for pkg in db.pkgs() {
+                let matches = pkg.provides().iter().any(|prov| prov.name() == target);
+                if matches && !out.iter().any(|(_, n, _): &(String, String, String)| n == pkg.name()) {
+                    out.push((
+                        db.name().to_string(),
+                        pkg.name().to_string(),
+                        pkg.version().to_string(),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     /// Resolve an install target to `(repo, package)` pairs the way pacman
-    /// does: `repo/pkg`, then a package name or provider, then a group.
-    /// An empty result means the target does not exist.
+    /// does: `repo/pkg` (or `repo/group`), then a package name or provider,
+    /// then a group. An empty result means the target does not exist.
     pub fn resolve_target(&self, target: &str) -> Vec<(String, String)> {
         let dbs = self.handle.syncdbs();
         if let Some((repo, name)) = target.split_once('/') {
-            return dbs
-                .iter()
-                .find(|db| db.name() == repo)
-                .and_then(|db| db.pkg(name).ok().map(|_| vec![(repo.to_string(), name.to_string())]))
-                .unwrap_or_default();
+            let Some(db) = dbs.iter().find(|db| db.name() == repo && Self::db_allows_install(db)) else {
+                return Vec::new();
+            };
+            if db.pkg(name).is_ok() {
+                return vec![(repo.to_string(), name.to_string())];
+            }
+            if let Ok(group) = db.group(name) {
+                return group
+                    .packages()
+                    .iter()
+                    .map(|pkg| (repo.to_string(), pkg.name().to_string()))
+                    .collect();
+            }
+            return Vec::new();
         }
         for db in dbs {
+            if !Self::db_allows_install(db) {
+                continue;
+            }
             if db.pkg(target).is_ok() {
                 return vec![(db.name().to_string(), target.to_string())];
             }
         }
         if let Some(pkg) = dbs.find_satisfier(target)
-            && let Some(db) = pkg.db() {
-                return vec![(db.name().to_string(), pkg.name().to_string())];
-            }
+            && let Some(db) = pkg.db()
+            && Self::db_allows_install(db)
+        {
+            return vec![(db.name().to_string(), pkg.name().to_string())];
+        }
         let mut found: Vec<(String, String)> = Vec::new();
         for db in dbs {
+            if !Self::db_allows_install(db) {
+                continue;
+            }
             if let Ok(group) = db.group(target) {
                 for pkg in group.packages() {
                     if !found.iter().any(|(_, name)| name == pkg.name()) {
@@ -388,27 +498,21 @@ impl AlpmHandle {
     }
 
     pub fn find_sync_pkg(&self, name: &str) -> Option<&alpm::Package> {
+        if let Some((repo, pkg_name)) = name.split_once('/') {
+            return self
+                .handle
+                .syncdbs()
+                .iter()
+                .find(|db| db.name() == repo)
+                .and_then(|db| db.pkg(pkg_name).ok());
+        }
         for db in self.handle.syncdbs() {
             if let Ok(pkg) = db.pkg(name) { return Some(pkg); }
         }
         None
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::AlpmHandle;
-
-    #[test]
-    fn glob_paths_support_question_and_character_classes() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["foo1.conf", "foo2.conf", "bar.conf"] {
-            std::fs::write(dir.path().join(name), "").unwrap();
-        }
-        let question = format!("{}/foo?.conf", dir.path().display());
-        let classes = format!("{}/[fb]*.conf", dir.path().display());
-        assert_eq!(AlpmHandle::glob_paths(&question).len(), 2);
-        assert_eq!(AlpmHandle::glob_paths(&classes).len(), 3);
-        assert!(AlpmHandle::glob_paths(&format!("{}/missing?.conf", dir.path().display())).is_empty());
+    pub fn glob_paths_public(path: &str) -> Vec<PathBuf> {
+        Self::glob_paths(path)
     }
 }

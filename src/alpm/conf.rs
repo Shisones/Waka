@@ -75,6 +75,7 @@ pub struct PacmanPaths {
     pub gpg_dir: String,
     pub cache_dir: String,
     pub hook_dirs: Vec<String>,
+    pub history_file: String,
 }
 
 fn under(root: &str, rel: &str) -> String {
@@ -85,11 +86,53 @@ impl PacmanPaths {
     /// Read the path directives. Unset directories default under `RootDir`
     /// like pacman does; `HookDir` is always an absolute path.
     pub fn parse(content: &str) -> Self {
-        let mut root = None;
-        let mut db_path = None;
-        let mut log_file = None;
-        let mut gpg_dir = None;
-        let mut hook_dirs = Vec::new();
+        Self::parse_with_includes(content, &mut |_| Vec::new())
+    }
+
+    /// Read path directives, resolving `Include` entries inside `[options]`.
+    pub fn parse_with_includes(
+        content: &str,
+        resolve_include: &mut impl FnMut(&str) -> Vec<String>,
+    ) -> Self {
+        #[derive(Default)]
+        struct Acc {
+            root: Option<String>,
+            db_path: Option<String>,
+            log_file: Option<String>,
+            gpg_dir: Option<String>,
+            hook_dirs: Vec<String>,
+        }
+
+        fn apply_line(
+            line: &str,
+            depth: usize,
+            acc: &mut Acc,
+            resolve_include: &mut impl FnMut(&str) -> Vec<String>,
+        ) {
+            if let Some(v) = option_value(line, "RootDir") {
+                acc.root = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "DBPath") {
+                acc.db_path = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "LogFile") {
+                acc.log_file = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "GPGDir") {
+                acc.gpg_dir = Some(v.to_string());
+            } else if let Some(v) = option_value(line, "HookDir") {
+                acc.hook_dirs.push(v.to_string());
+            } else if depth < 8
+                && let Some(v) = option_value(line, "Include")
+            {
+                for nested in resolve_include(v) {
+                    let nested = nested.trim();
+                    if nested.is_empty() || nested.starts_with('#') {
+                        continue;
+                    }
+                    apply_line(nested, depth + 1, acc, resolve_include);
+                }
+            }
+        }
+
+        let mut acc = Acc::default();
         let mut in_options = false;
         for line in content.lines() {
             let line = line.trim();
@@ -103,28 +146,19 @@ impl PacmanPaths {
             if !in_options {
                 continue;
             }
-            if let Some(v) = option_value(line, "RootDir") {
-                root = Some(v.to_string());
-            } else if let Some(v) = option_value(line, "DBPath") {
-                db_path = Some(v.to_string());
-            } else if let Some(v) = option_value(line, "LogFile") {
-                log_file = Some(v.to_string());
-            } else if let Some(v) = option_value(line, "GPGDir") {
-                gpg_dir = Some(v.to_string());
-            } else if let Some(v) = option_value(line, "HookDir") {
-                hook_dirs.push(v.to_string());
-            }
+            apply_line(line, 0, &mut acc, resolve_include);
         }
-        let root = root.unwrap_or_else(|| "/".to_string());
-        if hook_dirs.is_empty() {
-            hook_dirs.push(under(&root, "etc/pacman.d/hooks/"));
+        let root = acc.root.unwrap_or_else(|| "/".to_string());
+        if acc.hook_dirs.is_empty() {
+            acc.hook_dirs.push(under(&root, "etc/pacman.d/hooks/"));
         }
         PacmanPaths {
-            db_path: db_path.unwrap_or_else(|| under(&root, "var/lib/pacman/")),
-            log_file: log_file.unwrap_or_else(|| under(&root, "var/log/pacman.log")),
-            gpg_dir: gpg_dir.unwrap_or_else(|| under(&root, "etc/pacman.d/gnupg/")),
+            db_path: acc.db_path.unwrap_or_else(|| under(&root, "var/lib/pacman/")),
+            log_file: acc.log_file.unwrap_or_else(|| under(&root, "var/log/pacman.log")),
+            gpg_dir: acc.gpg_dir.unwrap_or_else(|| under(&root, "etc/pacman.d/gnupg/")),
             cache_dir: under(&root, "var/cache/pacman/pkg/"),
-            hook_dirs,
+            history_file: under(&root, "var/lib/waka/history.json"),
+            hook_dirs: acc.hook_dirs,
             root,
         }
     }

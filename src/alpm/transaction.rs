@@ -20,6 +20,62 @@ pub fn interrupt_active() -> bool {
     interrupted
 }
 
+/// RAII guard for an initialized libalpm transaction. Releases the transaction
+/// and clears lock ownership on drop unless `finish` was already called.
+pub struct TransactionGuard<'a> {
+    handle: &'a mut alpm::Alpm,
+    active: bool,
+}
+
+impl<'a> TransactionGuard<'a> {
+    pub fn handle(&self) -> &alpm::Alpm {
+        self.handle
+    }
+
+    pub fn handle_mut(&mut self) -> &mut alpm::Alpm {
+        self.handle
+    }
+
+    pub fn begin_commit(&mut self) {
+        begin_commit(self.handle);
+    }
+
+    pub fn finish(mut self) {
+        if self.active {
+            end_trans(self.handle);
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for TransactionGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            end_trans(self.handle);
+            self.active = false;
+        }
+    }
+}
+
+impl std::ops::Deref for TransactionGuard<'_> {
+    type Target = alpm::Alpm;
+
+    fn deref(&self) -> &Self::Target {
+        self.handle
+    }
+}
+
+impl std::ops::DerefMut for TransactionGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.handle
+    }
+}
+
+pub fn start_trans(h: &mut alpm::Alpm, flags: alpm::TransFlag) -> anyhow::Result<TransactionGuard<'_>> {
+    trans_init(h, flags)?;
+    Ok(TransactionGuard { handle: h, active: true })
+}
+
 pub fn trans_init(h: &mut alpm::Alpm, flags: alpm::TransFlag) -> anyhow::Result<()> {
     INTERRUPTED.store(false, Ordering::SeqCst);
     h.trans_init(flags).map_err(|e| anyhow::anyhow!("init transaction: {e}"))?;

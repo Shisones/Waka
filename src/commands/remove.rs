@@ -1,12 +1,13 @@
 use crate::alpm::{callbacks, handle::AlpmHandle, transaction};
 use crate::commands::common::{commit_epilogue, detail_from_prep_err};
 use crate::config::Config;
+use crate::display::summary::count_line;
 use crate::display::{draw, format as fmt, render, style, table};
+use crate::history::TransactionSnapshot;
 use crate::sys::require_root;
 use anyhow::Result;
 
-/// `-Rcns`: remove the targets, packages that depend on them, unneeded
-/// dependencies, and config files.
+/// `-Rcns`: remove targets, reverse dependencies, unneeded deps, and config files.
 pub fn remove_flags() -> alpm::TransFlag {
     alpm::TransFlag::CASCADE | alpm::TransFlag::RECURSE | alpm::TransFlag::NO_SAVE
 }
@@ -24,9 +25,19 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
     {
         let local = h.localdb();
         for name in packages {
-            match local.pkg(name.as_str()) {
-                Ok(_) => targets.push(name.clone()),
-                Err(_) => missing.push(name.clone()),
+            if local.pkg(name.as_str()).is_ok() {
+                if !targets.contains(name) {
+                    targets.push(name.clone());
+                }
+            } else if let Ok(group) = local.group(name.as_str()) {
+                for pkg in group.packages() {
+                    let pname = pkg.name().to_string();
+                    if !targets.contains(&pname) {
+                        targets.push(pname);
+                    }
+                }
+            } else {
+                missing.push(name.clone());
             }
         }
     }
@@ -37,33 +48,32 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
 
     let shared = callbacks::callbacks(h, "Remove", assume_yes);
     let flags = remove_flags();
-    transaction::trans_init(h, flags)?;
+    let mut tx = transaction::start_trans(h, flags)?;
     for name in &targets {
-        let pkg = h.localdb().pkg(name.as_str()).map_err(|_| anyhow::anyhow!("package '{name}' not found"))?;
-        h.trans_remove_pkg(pkg).map_err(|e| anyhow::anyhow!("remove '{name}': {e}"))?;
+        let pkg = tx.localdb().pkg(name.as_str()).map_err(|_| anyhow::anyhow!("package '{name}' not found"))?;
+        tx.trans_remove_pkg(pkg).map_err(|e| anyhow::anyhow!("remove '{name}': {e}"))?;
     }
-    let prep_err = match h.trans_prepare() {
+    let prep_err = match tx.trans_prepare() {
         Ok(_) => None,
         Err(e) => Some((e.error().to_string(), detail_from_prep_err(e))),
     };
     if let Some((msg, detail)) = prep_err {
-        transaction::end_trans(h);
+        tx.finish();
         shared.lock().unwrap().done();
         if let Some(d) = detail { return Err(anyhow::anyhow!("{}: {}", msg, d)); }
         return Err(anyhow::anyhow!("{}", msg));
     }
 
-    // Do not let the commit log erase the summary that is printed next. The
-    // prepare box stays on screen; only its row count is reset.
+    // Keep the prepare box visible above the summary; reset only its row count.
     shared.lock().unwrap().rendered = 0;
 
-    let rm = h.trans_remove();
+    let rm = tx.trans_remove();
     if let Some(held) = rm
         .iter()
         .find(|pkg| handle.hold_pkgs.iter().any(|pattern| crate::sys::glob_match(pattern, pkg.name())))
         .map(|pkg| pkg.name().to_string())
     {
-        transaction::end_trans(h);
+        tx.finish();
         shared.lock().unwrap().done();
         return Err(anyhow::anyhow!(
             "refusing to remove held package '{held}' (HoldPkg in pacman.conf)"
@@ -82,9 +92,7 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
         total_freed += pkg.isize();
     }
     table::write_separator();
-    println!(" {} {} \u{00b7} {} {} as dependencies",
-        rm.len(), table::plural("package", rm.len()),
-        dep_count, table::plural("package", dep_count));
+    println!("{}", count_line(rm.len(), dep_count, "package"));
     println!();
     table::write_summary_footer(&[
         ("Total Removed Size", &fmt::format_size(total_freed)),
@@ -92,19 +100,20 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
     ]);
 
     if !assume_yes && !render::confirm(&style::bold("\n Do you want to continue? [Y/n] ")) {
-        transaction::end_trans(h);
+        tx.finish();
         shared.lock().unwrap().done();
         eprintln!(" {}", style::red("Aborted."));
         return Err(crate::aborted());
     }
 
+    let snapshot = TransactionSnapshot::capture(&tx, &[], false);
     {
         let mut state = shared.lock().unwrap();
         state.log.push(format!("{}...", style::cyan("Removing packages")));
     }
-    transaction::begin_commit(h);
-    let commit_result = h.trans_commit();
-    commit_epilogue(&shared, h, commit_result, "Downloading packages")?;
+    tx.begin_commit();
+    let commit_result = tx.trans_commit();
+    commit_epilogue(&shared, tx, commit_result, "Removing packages")?;
+    crate::history::record_current(snapshot);
     Ok(())
 }
-

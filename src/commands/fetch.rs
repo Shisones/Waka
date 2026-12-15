@@ -1,45 +1,181 @@
-use crate::display::style;
+use crate::alpm::handle::AlpmHandle;
+use crate::config::Config;
+use crate::constants;
+use crate::display::{draw, style, table};
+use crate::mirror::{self, MirrorFilter};
+use crate::sys::require_root;
 use anyhow::Result;
+use chrono::Utc;
+use std::io::{BufRead, IsTerminal, Write};
+use std::sync::Mutex;
 
-pub fn run() -> Result<()> {
-    println!(" {} fetching mirrors...", style::cyan("info"));
-    println!();
-    println!(" {}", style::bold("To configure mirrors, you can:"));
-    println!("  {} install and run 'reflector' to auto-rank mirrors", style::dim("\u{2022}"));
-    println!("  {} manually edit /etc/pacman.d/mirrorlist", style::dim("\u{2022}"));
-    println!("  {} run 'waka fetch' requires root permissions", style::dim("\u{2022}"));
-    println!();
-    println!(" {} fetching mirrorlist from archlinux.org...", style::cyan("info"));
+struct ProgressBox {
+    rendered: usize,
+    tty: bool,
+}
 
-    let tmp = tempfile::Builder::new()
-        .prefix("waka_mirrorlist.")
-        .tempfile()
-        .map_err(|e| anyhow::anyhow!("failed to create a temporary file: {e}"))?;
-    let tmp_str = tmp.path().to_string_lossy().to_string();
-
-    let status = std::process::Command::new("/usr/bin/curl")
-        .args([
-            "-sSL",
-            "--fail",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "https://archlinux.org/mirrorlist/?country=all&protocol=https&use_mirror_status=on",
-            "-o",
-        ])
-        .arg(&tmp_str)
-        .status();
-
-    match status {
-        Ok(s) if s.success() => {
-            let (_file, path) = tmp.keep().map_err(|e| anyhow::anyhow!("failed to keep the mirrorlist: {e}"))?;
-            println!(" {} downloaded to {}", style::green("\u{2713}"), path.display());
-            println!(" {} run 'rankmirrors -n 10 {} > /etc/pacman.d/mirrorlist' as root to apply", style::cyan("info"), path.display());
-            Ok(())
+impl ProgressBox {
+    fn new() -> Self {
+        Self {
+            rendered: 0,
+            tty: std::io::stdout().is_terminal(),
         }
-        Ok(_) => Err(anyhow::anyhow!("failed to download mirrorlist (is curl installed?)")),
-        Err(e) => Err(anyhow::anyhow!("failed to run curl: {e}")),
+    }
+
+    fn update(&mut self, done: usize, total: usize, subtitle: &str) {
+        if !self.tty {
+            return;
+        }
+        let w = draw::term_width();
+        let pct = if total > 0 {
+            (done as f64 / total as f64 * 100.0).min(100.0)
+        } else {
+            100.0
+        };
+        let pct_s = format!("{pct:.1}%");
+        let content_w = w.saturating_sub(4);
+        let pct_w = draw::display_width(&pct_s);
+        let bar_row = if content_w >= pct_w + 8 {
+            let bar = draw::progress_bar(pct, content_w - pct_w - 3);
+            draw::box_row_w(&format!("[{bar}] {}", style::bold(&pct_s)), w)
+        } else {
+            draw::box_row_w(&style::bold(&pct_s), w)
+        };
+        let lines = vec![
+            draw::box_top_w(&style::bold("Testing Mirrors"), w),
+            draw::box_row_w(&format!("Tested {done}/{total} mirrors ({subtitle})"), w),
+            bar_row,
+            draw::box_bottom_w(w),
+        ];
+        print!("{}", draw::clear_block(self.rendered));
+        for line in &lines {
+            print!("{line}\x1b[K\r\n");
+        }
+        print!("\x1b[J");
+        self.rendered = lines.len();
+        let _ = std::io::stdout().flush();
     }
 }
 
+pub fn run(
+    countries: &[String],
+    count: Option<usize>,
+    include_http: bool,
+    auto: bool,
+    dry_run: bool,
+) -> Result<()> {
+    if !dry_run {
+        require_root()?;
+    }
+    let _ = AlpmHandle::load_paths(&constants::pacman_conf());
+    let config = Config::load()?;
+
+    let countries = if countries.is_empty() {
+        config.waka.fetch_country
+    } else {
+        countries.to_vec()
+    };
+    let https_only = !include_http && config.waka.fetch_https_only;
+    let default_count = count.unwrap_or(config.waka.fetch_count).max(1);
+
+    let all = mirror::fetch_status(mirror::ARCH_MIRROR_STATUS_URL)?;
+    let filter = MirrorFilter {
+        countries: countries.clone(),
+        https_only,
+        max_age_hours: 24,
+    };
+    let candidates = mirror::filter_mirrors(all, &filter, Utc::now());
+    if candidates.is_empty() {
+        return Err(anyhow::anyhow!(
+            "no active mirrors matched the filter (try broadening --country or passing --http)"
+        ));
+    }
+
+    let proto_label = if https_only { "https" } else { "http/https" };
+    let subtitle = format!("{proto_label}, synced within 24h");
+    let progress = Mutex::new(ProgressBox::new());
+    let max_probe = (default_count * 4).clamp(16, 30);
+    let ranked = mirror::benchmark_mirrors(&candidates, max_probe, |done, total| {
+        if let Ok(mut box_ui) = progress.lock() {
+            box_ui.update(done, total, &subtitle);
+        }
+    });
+
+    if ranked.is_empty() {
+        return Err(anyhow::anyhow!("all candidate mirrors failed latency checks"));
+    }
+
+    let shown = ranked.len().min(default_count.max(10));
+    let displayed = &ranked[..shown];
+
+    println!();
+    for line in mirror::mirror_table_lines(displayed, draw::term_width()) {
+        println!("{line}");
+    }
+    println!();
+
+    if dry_run {
+        println!(
+            " {} {} fastest {} ranked (dry run, mirrorlist unchanged)",
+            style::green("\u{2713}"),
+            displayed.len(),
+            table::plural("mirror", displayed.len())
+        );
+        return Ok(());
+    }
+
+    let chosen_indices = if auto {
+        let n = default_count.min(displayed.len());
+        (0..n).collect::<Vec<usize>>()
+    } else {
+        if !std::io::stdin().is_terminal() {
+            return Err(anyhow::anyhow!(
+                "cannot prompt without a TTY; pass --auto or --dry-run"
+            ));
+        }
+        let default_end = default_count.min(displayed.len());
+        let prompt = format!(
+            " Mirrors to write (e.g. '1 2 3', '1-{default_end}', or 'q' to abort) [1-{default_end}]: "
+        );
+        print!("{}", style::bold(&prompt));
+        std::io::stdout().flush().ok();
+        let mut line = String::new();
+        let read = std::io::stdin().lock().read_line(&mut line);
+        println!();
+        if !matches!(read, Ok(n) if n > 0) {
+            eprintln!(" {}", style::red("Aborted."));
+            return Err(crate::aborted());
+        }
+        match mirror::parse_selection(&line, displayed.len(), default_count)? {
+            Some(indices) => indices,
+            None => {
+                eprintln!(" {}", style::red("Aborted."));
+                return Err(crate::aborted());
+            }
+        }
+    };
+
+    let selected: Vec<mirror::RankedMirror> = chosen_indices
+        .into_iter()
+        .map(|i| displayed[i].clone())
+        .collect();
+    let content = mirror::format_mirrorlist(&selected);
+    let target = constants::mirrorlist();
+    let backup = mirror::write_mirrorlist(&target, &content)?;
+    if let Some(bak) = backup {
+        println!(
+            " {} Backed up {} to {}",
+            style::green("\u{2713}"),
+            target.display(),
+            bak.display()
+        );
+    }
+    println!(
+        " {} Wrote {} {} to {}",
+        style::green("\u{2713}"),
+        selected.len(),
+        table::plural("mirror", selected.len()),
+        target.display()
+    );
+    Ok(())
+}

@@ -12,7 +12,18 @@ pub fn matches_terms(name: &str, desc: &str, terms: &[String]) -> bool {
     })
 }
 
-pub fn search_packages(handle: &AlpmHandle, terms: &[String]) -> Result<()> {
+/// Every term must appear in the package name.
+pub fn matches_name_terms(name: &str, terms: &[String]) -> bool {
+    let name = name.to_lowercase();
+    terms.iter().all(|term| name.contains(&term.to_lowercase()))
+}
+
+pub fn search_packages(
+    handle: &AlpmHandle,
+    terms: &[String],
+    names_only: bool,
+    installed_only: bool,
+) -> Result<()> {
     let terms: Vec<String> = terms.iter().filter(|t| !t.trim().is_empty()).cloned().collect();
     if terms.is_empty() {
         return Err(anyhow::anyhow!("no search terms specified"));
@@ -21,9 +32,18 @@ pub fn search_packages(handle: &AlpmHandle, terms: &[String]) -> Result<()> {
     let mut results: Vec<(&alpm::Package, String)> = Vec::new();
     for db in handle.handle.syncdbs() {
         for pkg in db.pkgs() {
-            if matches_terms(pkg.name(), pkg.desc().unwrap_or(""), &terms) {
-                results.push((pkg, db.name().to_string()));
+            let matched = if names_only {
+                matches_name_terms(pkg.name(), &terms)
+            } else {
+                matches_terms(pkg.name(), pkg.desc().unwrap_or(""), &terms)
+            };
+            if !matched {
+                continue;
             }
+            if installed_only && handle.find_local_pkg(pkg.name()).is_none() {
+                continue;
+            }
+            results.push((pkg, db.name().to_string()));
         }
     }
     results.sort_by(|a, b| a.0.name().cmp(b.0.name()));

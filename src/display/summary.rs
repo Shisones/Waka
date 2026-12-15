@@ -39,29 +39,45 @@ pub(crate) fn show_upgrade_summary(add: &alpm::AlpmList<&alpm::Package>, rm: &al
 }
 
 
-pub(crate) fn show_install_summary(add: &alpm::AlpmList<&alpm::Package>, rm: &alpm::AlpmList<&alpm::Package>, explicit: &[String], cachedirs: &[String]) {
+pub(crate) fn show_install_summary(add: &alpm::AlpmList<&alpm::Package>, rm: &alpm::AlpmList<&alpm::Package>, local: &alpm::Db, explicit: &[String], cachedirs: &[String]) {
     let add: Vec<&alpm::Package> = add.iter().collect();
     let rm: Vec<&alpm::Package> = rm.iter().collect();
-    render_install_summary(&add, &rm, explicit, cachedirs);
+    render_install_summary(&add, &rm, local, explicit, cachedirs);
 }
 
-fn render_install_summary(add: &[&alpm::Package], rm: &[&alpm::Package], explicit: &[String], cachedirs: &[String]) {
+fn render_install_summary(add: &[&alpm::Package], rm: &[&alpm::Package], local: &alpm::Db, explicit: &[String], cachedirs: &[String]) {
     println!();
     table::write_summary_row(&style::bold("Package"), &style::bold("Old Ver"), &style::bold("New Ver"), &style::bold("Net Change"), &style::bold("Size"));
     table::write_separator();
     let mut total_dl: i64 = 0;
     let mut total_isize: i64 = 0;
+    let mut net_change_total: i64 = 0;
     let mut dep_count = 0;
     let mut assigned: HashSet<String> = HashSet::new();
 
     let mut explicit_pkgs: Vec<&alpm::Package> = add.iter().copied().filter(|p| explicit.iter().any(|e| e == p.name())).collect();
     explicit_pkgs.sort_by(|a, b| a.name().cmp(b.name()));
 
-    for pkg in &explicit_pkgs {
+    let mut emit_pkg = |pkg: &alpm::Package, is_dep: bool| {
+        let old = local.pkg(pkg.name()).ok();
+        let old_ver = old.map(|o| draw::sanitize(o.version().as_str())).unwrap_or_default();
+        let old_size = old.map(|o| o.isize()).unwrap_or(0);
+        let delta = pkg.isize() - old_size;
         let remaining = remaining_download(pkg, cachedirs);
-        table::write_summary_row(&table::package_cell(pkg.name(), false), "", &draw::sanitize(pkg.version().as_str()), &fmt::format_size(pkg.isize()), &fmt::format_size(remaining));
+        table::write_summary_row(
+            &table::package_cell(pkg.name(), is_dep),
+            &old_ver,
+            &draw::sanitize(pkg.version().as_str()),
+            &fmt::format_size(delta),
+            &fmt::format_size(remaining),
+        );
         total_dl += remaining;
         total_isize += pkg.isize();
+        net_change_total += delta;
+    };
+
+    for pkg in &explicit_pkgs {
+        emit_pkg(pkg, false);
 
         let mut deps: Vec<&str> = Vec::new();
         for dep in pkg.depends() {
@@ -78,10 +94,7 @@ fn render_install_summary(add: &[&alpm::Package], rm: &[&alpm::Package], explici
         for name in deps {
             dep_count += 1;
             if let Some(dep) = add.iter().find(|p| p.name() == name) {
-                let remaining = remaining_download(dep, cachedirs);
-                table::write_summary_row(&table::package_cell(name, true), "", &draw::sanitize(dep.version().as_str()), &fmt::format_size(dep.isize()), &fmt::format_size(remaining));
-                total_dl += remaining;
-                total_isize += dep.isize();
+                emit_pkg(dep, true);
             }
         }
     }
@@ -90,16 +103,7 @@ fn render_install_summary(add: &[&alpm::Package], rm: &[&alpm::Package], explici
     for name in remaining_install_names(&names, explicit, &assigned) {
         dep_count += 1;
         if let Some(pkg) = add.iter().find(|pkg| pkg.name() == name) {
-            let remaining = remaining_download(pkg, cachedirs);
-            table::write_summary_row(
-                &table::package_cell(name, true),
-                "",
-                &draw::sanitize(pkg.version().as_str()),
-                &fmt::format_size(pkg.isize()),
-                &fmt::format_size(remaining),
-            );
-            total_dl += remaining;
-            total_isize += pkg.isize();
+            emit_pkg(pkg, true);
         }
     }
 
@@ -121,7 +125,7 @@ fn render_install_summary(add: &[&alpm::Package], rm: &[&alpm::Package], explici
     table::write_summary_footer(&[
         ("Total Download Size", &fmt::format_size(total_dl)),
         ("Total Installed Size", &fmt::format_size(total_isize)),
-        ("Net Upgrade Size", &fmt::format_size(total_isize - total_freed)),
+        ("Net Upgrade Size", &fmt::format_size(net_change_total - total_freed)),
     ]);
 }
 
@@ -158,7 +162,7 @@ pub(crate) fn remaining_download(pkg: &alpm::Package, cachedirs: &[String]) -> i
     remaining_bytes(total, part, complete)
 }
 
-pub(crate) fn count_line(total: usize, dependencies: usize, noun: &str) -> String {
+pub fn count_line(total: usize, dependencies: usize, noun: &str) -> String {
     if dependencies == 0 {
         format!(" {} {}", total, table::plural(noun, total))
     } else {
@@ -172,7 +176,7 @@ pub(crate) fn count_line(total: usize, dependencies: usize, noun: &str) -> Strin
     }
 }
 
-pub(crate) fn remaining_install_names<'a>(
+pub fn remaining_install_names<'a>(
     names: &[&'a str],
     explicit: &[String],
     assigned: &HashSet<String>,
@@ -186,7 +190,7 @@ pub(crate) fn remaining_install_names<'a>(
     remaining
 }
 
-pub(crate) fn remaining_bytes(total: i64, part: u64, complete: bool) -> i64 {
+pub fn remaining_bytes(total: i64, part: u64, complete: bool) -> i64 {
     if total <= 0 {
         return total;
     }
@@ -194,49 +198,5 @@ pub(crate) fn remaining_bytes(total: i64, part: u64, complete: bool) -> i64 {
         0
     } else {
         (total - part as i64).max(0)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{count_line, remaining_bytes, remaining_install_names};
-    use std::collections::HashSet;
-
-    #[test]
-    fn cached_archive_has_zero_remaining_download() {
-        assert_eq!(remaining_bytes(100, 0, true), 0);
-    }
-
-    #[test]
-    fn partial_archive_subtracts_cached_bytes() {
-        assert_eq!(remaining_bytes(100, 40, false), 60);
-        assert_eq!(remaining_bytes(100, 140, false), 0);
-    }
-
-    #[test]
-    fn uncached_archive_keeps_full_size() {
-        assert_eq!(remaining_bytes(100, 0, false), 100);
-    }
-
-    #[test]
-    fn zero_dependencies_are_not_mentioned() {
-        assert_eq!(count_line(1, 0, "package"), " 1 package");
-    }
-
-    #[test]
-    fn dependencies_are_counted() {
-        assert_eq!(
-            count_line(2, 1, "upgrade"),
-            " 2 upgrades \u{00b7} 1 package as dependencies"
-        );
-    }
-
-    #[test]
-    fn transitive_packages_are_listed() {
-        let names = ["a", "b", "c"];
-        let explicit = vec!["a".to_string()];
-        let mut assigned = HashSet::new();
-        assigned.insert("b".to_string());
-        assert_eq!(remaining_install_names(&names, &explicit, &assigned), vec!["c"]);
     }
 }

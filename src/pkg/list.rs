@@ -23,8 +23,16 @@ fn repo_of(pkg: &alpm::Package) -> &str {
     pkg.db().map(|db| db.name()).unwrap_or(UNKNOWN_REPO)
 }
 
-pub fn run_list(handle: &AlpmHandle, installed: bool, upgradable: bool, patterns: &[String]) -> Result<()> {
+pub fn run_list(
+    handle: &AlpmHandle,
+    installed: bool,
+    upgradable: bool,
+    orphans: bool,
+    foreign: bool,
+    patterns: &[String],
+) -> Result<()> {
     let local = handle.handle.localdb();
+    let syncdbs: Vec<&alpm::Db> = handle.handle.syncdbs().iter().collect();
 
     fn repo_for(syncdbs: &[&alpm::Db], pkg: &alpm::Package) -> String {
         syncdbs.iter()
@@ -33,17 +41,20 @@ pub fn run_list(handle: &AlpmHandle, installed: bool, upgradable: bool, patterns
             .unwrap_or_else(|| UNKNOWN_REPO.to_string())
     }
 
-    if upgradable {
-        let mut results: Vec<(&alpm::Package, &alpm::Package)> = Vec::new();
-        for pkg in local.pkgs() {
-            let name = pkg.name().to_lowercase();
-            if !patterns.is_empty() && !patterns.iter().any(|p| name.contains(&p.to_lowercase())) {
-                continue;
-            }
-            if let Some(sync_pkg) = pkg.sync_new_version(handle.handle.syncdbs()) {
-                results.push((pkg, sync_pkg));
-            }
+    fn matches_patterns(name: &str, patterns: &[String]) -> bool {
+        if patterns.is_empty() {
+            return true;
         }
+        let lower = name.to_lowercase();
+        patterns.iter().any(|p| lower.contains(&p.to_lowercase()))
+    }
+
+    if upgradable {
+        let mut results: Vec<(&alpm::Package, &alpm::Package)> = handle
+            .upgradable_packages()
+            .into_iter()
+            .filter(|(pkg, _)| matches_patterns(pkg.name(), patterns))
+            .collect();
         results.sort_by(|a, b| repo_of(a.1).cmp(repo_of(b.1)).then(a.0.name().cmp(b.0.name())));
 
         if results.is_empty() {
@@ -63,14 +74,23 @@ pub fn run_list(handle: &AlpmHandle, installed: bool, upgradable: bool, patterns
     } else {
         let mut results: Vec<(&alpm::Package, String)> = Vec::new();
         for pkg in local.pkgs() {
-            let name = pkg.name().to_lowercase();
-            if !patterns.is_empty() && !patterns.iter().any(|p| name.contains(&p.to_lowercase())) {
+            if !matches_patterns(pkg.name(), patterns) {
                 continue;
             }
-            if !installed && pkg.reason() != alpm::PackageReason::Explicit {
+            if orphans {
+                if pkg.reason() != alpm::PackageReason::Depend
+                    || !pkg.required_by().is_empty()
+                    || !pkg.optional_for().is_empty()
+                {
+                    continue;
+                }
+            } else if foreign {
+                if syncdbs.iter().any(|db| db.pkg(pkg.name()).is_ok()) {
+                    continue;
+                }
+            } else if !installed && pkg.reason() != alpm::PackageReason::Explicit {
                 continue;
             }
-            let syncdbs: Vec<&alpm::Db> = handle.handle.syncdbs().iter().collect();
             let repo = repo_for(&syncdbs, pkg);
             results.push((pkg, repo));
         }

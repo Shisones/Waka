@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 use waka::alpm::handle::AlpmHandle;
 use waka::pkg::files::package_files;
-use waka::pkg::owns::find_owners;
+use waka::pkg::owns::{find_owners, resolve_query_path};
 use waka::pkg::search::matches_name_terms;
 
 fn setup_local_db() -> (tempfile::TempDir, AlpmHandle) {
@@ -86,4 +86,22 @@ fn cli_owns_and_files_work_on_system_bash() {
         assert!(out.status.success());
         assert!(String::from_utf8_lossy(&out.stdout).contains("/usr/bin/bash"));
     }
+}
+
+#[test]
+fn resolve_query_path_preserves_symlink_filename_while_canonicalizing_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let usr_bin = root.join("usr/bin");
+    std::fs::create_dir_all(&usr_bin).unwrap();
+    std::fs::write(usr_bin.join("bash"), b"bin").unwrap();
+    std::os::unix::fs::symlink("bash", usr_bin.join("sh")).unwrap();
+    std::os::unix::fs::symlink("usr/bin", root.join("bin")).unwrap();
+
+    let rel = resolve_query_path(
+        root.join("bin/sh").to_str().unwrap(),
+        root.to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rel, Path::new("usr/bin/sh"));
 }

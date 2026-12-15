@@ -150,6 +150,9 @@ pub fn run(packages: &[String], needed: bool, asdeps: bool, assume_yes: bool) ->
         return Err(anyhow::anyhow!("{}", msg));
     }
 
+    // Keep the prepare box visible above the summary; reset only its row count.
+    crate::lock_or_recover(&shared).rendered = 0;
+
     let add = tx.trans_add();
     let rm = tx.trans_remove();
     let local_db = tx.localdb();

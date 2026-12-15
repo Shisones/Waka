@@ -1,5 +1,7 @@
 use std::collections::HashSet;
-use waka::display::summary::{count_line, remaining_bytes, remaining_install_names};
+use waka::display::summary::{
+    archive_matches_pkg, count_line, remaining_bytes, remaining_install_names,
+};
 
 #[test]
 fn cached_archive_has_zero_remaining_download() {
@@ -37,4 +39,13 @@ fn transitive_packages_are_listed() {
     let mut assigned = HashSet::new();
     assigned.insert("b".to_string());
     assert_eq!(remaining_install_names(&names, &explicit, &assigned), vec!["c"]);
+}
+
+#[test]
+fn archive_matches_epoched_and_uncompressed_packages() {
+    assert!(archive_matches_pkg("ffmpeg-2:7.1-1-x86_64.pkg.tar.zst", "ffmpeg", "2:7.1-1", "x86_64"));
+    assert!(archive_matches_pkg("ffmpeg-7.1-1-x86_64.pkg.tar.zst", "ffmpeg", "2:7.1-1", "x86_64"));
+    assert!(archive_matches_pkg("demo-1.0-1-any.pkg.tar", "demo", "1.0-1", "any"));
+    assert!(!archive_matches_pkg("ffmpeg-2:7.1-1-x86_64.pkg.tar.zst.sig", "ffmpeg", "2:7.1-1", "x86_64"));
+    assert!(!archive_matches_pkg("ffmpeg-2:7.0-1-x86_64.pkg.tar.zst", "ffmpeg", "2:7.1-1", "x86_64"));
 }

@@ -25,7 +25,7 @@ pub fn truncate(s: &str, max: usize) -> String {
             styled = true;
             for n in chars.by_ref() {
                 out.push(n);
-                if n as u8 >= 0x40 && n as u8 <= 0x7e && n != '[' {
+                if n.is_ascii() && (0x40..=0x7e).contains(&(n as u8)) && n != '[' {
                     break;
                 }
             }
@@ -126,7 +126,7 @@ pub fn strip_ansi(s: &str) -> String {
         if c == '\x1b' {
             for n in chars.by_ref() {
                 if n == '\x1b' { break; }
-                if n as u8 >= 0x40 && n as u8 <= 0x7e && n != '[' { break; }
+                if n.is_ascii() && (0x40..=0x7e).contains(&(n as u8)) && n != '[' { break; }
             }
         } else {
             out.push(c);

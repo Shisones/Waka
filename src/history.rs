@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,14 +130,22 @@ pub fn load_journal(path: &Path) -> Result<HistoryJournal> {
 }
 
 pub fn save_journal(path: &Path, journal: &HistoryJournal) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create {}", parent.display()))?;
     let data = serde_json::to_string_pretty(journal)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, data).with_context(|| format!("failed to write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("failed to update {}", path.display()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("failed to create temporary file in {}", parent.display()))?;
+    std::io::Write::write_all(&mut tmp, data.as_bytes())
+        .with_context(|| format!("failed to write temporary journal in {}", parent.display()))?;
+    tmp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o644))
+        .with_context(|| format!("failed to set permissions on {}", path.display()))?;
+    tmp.persist(path)
+        .map_err(|e| anyhow::anyhow!("failed to update {}: {}", path.display(), e.error))?;
     Ok(())
 }
 

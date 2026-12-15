@@ -53,6 +53,9 @@ pub fn run(assume_yes: bool, autoremove: bool, force: bool, ignore: &[String]) -
         return Err(anyhow::anyhow!("{}", msg));
     }
 
+    // Keep any prepare output visible above the summary; reset only its row count.
+    crate::lock_or_recover(&shared).rendered = 0;
+
     let add = tx.trans_add();
     let rm = tx.trans_remove();
     let local = tx.localdb();

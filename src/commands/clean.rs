@@ -24,13 +24,13 @@ pub fn should_remove(fname: &str, all: bool, installed: &HashSet<String>) -> boo
     if let Some(base) = fname.strip_suffix(".sig") {
         return should_remove(base, all, installed);
     }
-    if !fname.contains(".pkg.tar.") {
+    if !fname.contains(".pkg.tar.") && !fname.ends_with(".pkg.tar") {
         return false;
     }
     if fname.ends_with(".part") {
         return true;
     }
-    let base = fname.split(".pkg.tar.").next().unwrap_or(fname);
+    let base = fname.split(".pkg.tar").next().unwrap_or(fname);
     let without_arch = base.rsplit_once('-').map(|(p, _)| p).unwrap_or(base);
     !installed.contains(without_arch)
 }

@@ -129,27 +129,40 @@ fn render_install_summary(add: &[&alpm::Package], rm: &[&alpm::Package], local: 
     ]);
 }
 
+/// True if a cache filename matches this package name, version (with or without
+/// epoch), and architecture as a `.pkg.tar` or `.pkg.tar.*` archive (excluding `.sig`).
+pub fn archive_matches_pkg(fname: &str, name: &str, version: &str, arch: &str) -> bool {
+    if fname.ends_with(".sig") {
+        return false;
+    }
+    let no_epoch = version
+        .split_once(':')
+        .map(|(_, value)| value)
+        .unwrap_or(version);
+    for ver in [version, no_epoch] {
+        let base = format!("{name}-{ver}-{arch}.pkg.tar");
+        if fname == base || fname.starts_with(&format!("{base}.")) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Bytes still missing from the cache for this package.
 pub(crate) fn remaining_download(pkg: &alpm::Package, cachedirs: &[String]) -> i64 {
     let total = pkg.download_size();
     if total <= 0 {
         return total;
     }
-    let version = pkg
-        .version()
-        .as_str()
-        .split_once(':')
-        .map(|(_, value)| value)
-        .unwrap_or(pkg.version().as_str());
+    let version = pkg.version().as_str();
     let arch = pkg.arch().unwrap_or("any");
-    let prefix = format!("{}-{}-{}.pkg.tar.", pkg.name(), version, arch);
     let mut part = 0u64;
     let mut complete = false;
     for dir in cachedirs {
         let Ok(entries) = std::fs::read_dir(dir) else { continue; };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if !name.starts_with(&prefix) || name.ends_with(".sig") {
+            if !archive_matches_pkg(&name, pkg.name(), version, arch) {
                 continue;
             }
             if name.ends_with(".part") {

@@ -183,13 +183,14 @@ fn replay_entry(id: u64, undo: bool, assume_yes: bool) -> Result<()> {
     };
 
     if !plan.missing_archives.is_empty() {
+        let verb = if undo { "undo" } else { "redo" };
         let missing: Vec<String> = plan
             .missing_archives
             .iter()
             .map(|(n, v)| format!("{n}-{v}"))
             .collect();
         return Err(anyhow::anyhow!(
-            "cannot undo transaction {id}: previous package archive(s) not in cache: {}",
+            "cannot {verb} transaction {id}: previous package archive(s) not in cache: {}",
             missing.join(", ")
         ));
     }

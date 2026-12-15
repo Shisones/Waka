@@ -61,3 +61,11 @@ fn clean_does_not_add_a_second_blank_line() {
     let prompt = info + source[info..].find("CLEAN_PROMPT").expect("prompt");
     assert!(!source[info..prompt].contains("println!();"));
 }
+
+#[test]
+fn handles_uncompressed_pkg_tar_archives() {
+    let set = installed(&["demo-1.0-1"]);
+    assert!(!should_remove("demo-1.0-1-x86_64.pkg.tar", false, &set));
+    assert!(should_remove("demo-0.9-1-x86_64.pkg.tar", false, &set));
+    assert!(should_remove("demo-0.9-1-x86_64.pkg.tar.sig", false, &set));
+}

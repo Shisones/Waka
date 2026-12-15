@@ -6,23 +6,45 @@ use std::path::{Path, PathBuf};
 
 /// Resolve a file argument into a root-relative path without a leading slash.
 /// Bare command names (without `/`) are searched along `PATH`.
+/// Canonicalizes parent directories (e.g. `/bin` -> `/usr/bin`) while keeping
+/// the final symlink component intact so symlink ownership matches `pacman -Qo`.
 pub fn resolve_query_path(input: &str, root: &str) -> Result<PathBuf> {
+    let abs = resolve_abs_path(input)?;
+    let resolved = canonicalize_parent(&abs);
+    Ok(strip_root(&resolved, root))
+}
+
+fn resolve_abs_path(input: &str) -> Result<PathBuf> {
     let candidate = if !input.contains('/') && !Path::new(input).exists() {
         find_in_path(input).ok_or_else(|| anyhow::anyhow!("no file found for '{input}'"))?
     } else {
         PathBuf::from(input)
     };
 
-    let abs = if candidate.is_absolute() {
-        candidate
+    if candidate.is_absolute() {
+        Ok(candidate)
     } else {
-        std::env::current_dir()?.join(candidate)
-    };
+        Ok(std::env::current_dir()?.join(candidate))
+    }
+}
 
-    let resolved = std::fs::canonicalize(&abs).unwrap_or(abs);
+fn canonicalize_parent(abs: &Path) -> PathBuf {
+    if let (Some(parent), Some(file_name)) = (abs.parent(), abs.file_name())
+        && !parent.as_os_str().is_empty()
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(file_name);
+    }
+    std::fs::canonicalize(abs).unwrap_or_else(|_| abs.to_path_buf())
+}
+
+fn strip_root(path: &Path, root: &str) -> PathBuf {
     let root_path = Path::new(root);
-    let rel = resolved.strip_prefix(root_path).unwrap_or(&resolved);
-    Ok(rel.to_path_buf())
+    let canon_root = std::fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+    path.strip_prefix(&canon_root)
+        .or_else(|_| path.strip_prefix(root_path))
+        .unwrap_or(path)
+        .to_path_buf()
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {
@@ -65,19 +87,31 @@ pub fn run(handle: &AlpmHandle, paths: &[String]) -> Result<()> {
     let mut missing = Vec::new();
 
     for raw in paths {
-        let rel = match resolve_query_path(raw, root) {
+        let abs = match resolve_abs_path(raw) {
             Ok(p) => p,
             Err(_) => {
                 missing.push(raw.clone());
                 continue;
             }
         };
-        let rel_str = rel.to_string_lossy();
-        let owners = find_owners(handle, &rel_str);
+        let mut rel = strip_root(&canonicalize_parent(&abs), root);
+        let mut owners = find_owners(handle, &rel.to_string_lossy());
+        if owners.is_empty()
+            && let Ok(canon) = std::fs::canonicalize(&abs)
+        {
+            let fallback_rel = strip_root(&canon, root);
+            if fallback_rel != rel {
+                owners = find_owners(handle, &fallback_rel.to_string_lossy());
+                if !owners.is_empty() {
+                    rel = fallback_rel;
+                }
+            }
+        }
         if owners.is_empty() {
             missing.push(raw.clone());
             continue;
         }
+        let rel_str = rel.to_string_lossy();
         let display_path = format!("/{}", draw::sanitize(&rel_str));
         for (pkg, repo) in owners {
             println!(

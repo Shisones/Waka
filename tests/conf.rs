@@ -123,3 +123,31 @@ fn hookdir_follows_conf_in_order() {
     let paths = PacmanPaths::parse("[options]\nHookDir = /a/\nHookDir = /b/\n");
     assert_eq!(paths.hook_dirs, vec!["/a/", "/b/"]);
 }
+
+#[test]
+fn paths_follow_options_include() {
+    let paths = PacmanPaths::parse_with_includes(
+        "[options]\nInclude = extra.conf\n",
+        &mut |_| vec!["LogFile = /custom/pacman.log".to_string()],
+    );
+    assert_eq!(paths.log_file, "/custom/pacman.log");
+}
+
+#[test]
+fn glob_paths_support_question_and_character_classes() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["foo1.conf", "foo2.conf", "bar.conf"] {
+        std::fs::write(dir.path().join(name), "").unwrap();
+    }
+    let question = format!("{}/foo?.conf", dir.path().display());
+    let classes = format!("{}/[fb]*.conf", dir.path().display());
+    assert_eq!(waka::alpm::handle::AlpmHandle::glob_paths_public(&question).len(), 2);
+    assert_eq!(waka::alpm::handle::AlpmHandle::glob_paths_public(&classes).len(), 3);
+    assert!(
+        waka::alpm::handle::AlpmHandle::glob_paths_public(&format!(
+            "{}/missing?.conf",
+            dir.path().display()
+        ))
+        .is_empty()
+    );
+}

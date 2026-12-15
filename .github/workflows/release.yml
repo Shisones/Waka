@@ -16,13 +16,23 @@ on:
         default: true
         type: boolean
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   release:
     name: Build, Release & Publish
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     container:
       image: archlinux:base-devel
     steps:
@@ -35,17 +45,10 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Test
-        run: cargo test --locked
-
-      - name: Build release binary
-        env:
-          WAKA_GEN_DIR: ${{ github.workspace }}/target/assets
-        run: cargo build --release --locked
-
-      - name: Determine release tag
+      - name: Determine release tag and verify version
         id: resolve
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
           else
@@ -56,11 +59,28 @@ jobs:
             exit 1
           fi
           VER="${TAG#v}"
+          CARGO_VER=$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -1)
+          if [ "$CARGO_VER" != "$VER" ]; then
+            echo "::error::Tag ${TAG} does not match Cargo.toml version ${CARGO_VER}" >&2
+            exit 1
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
-      - name: Package asset
+      - name: Lint and test
         run: |
+          set -euo pipefail
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build release binary
+        env:
+          WAKA_GEN_DIR: ${{ github.workspace }}/target/assets
+        run: cargo build --release --locked
+
+      - name: Package and verify release asset
+        run: |
+          set -euo pipefail
           VER="${{ steps.resolve.outputs.ver }}"
           mkdir -p dist
           cp target/release/waka dist/waka
@@ -68,10 +88,25 @@ jobs:
           cp target/assets/waka.bash target/assets/_waka target/assets/waka.fish target/assets/waka.1 dist/
           tar -C dist -czf "dist/waka-${VER}-x86_64.tar.gz" waka LICENSE waka.bash _waka waka.fish waka.1
 
+          VERIFY_DIR="/tmp/verify-release"
+          rm -rf "$VERIFY_DIR"
+          mkdir -p "$VERIFY_DIR"
+          tar -xzf "dist/waka-${VER}-x86_64.tar.gz" -C "$VERIFY_DIR"
+          for f in waka LICENSE waka.bash _waka waka.fish waka.1; do
+            test -s "${VERIFY_DIR}/${f}"
+          done
+          OUT=$("${VERIFY_DIR}/waka" --version)
+          if [[ "$OUT" != "waka ${VER}"* ]]; then
+            echo "::error::Unexpected --version output: ${OUT}" >&2
+            exit 1
+          fi
+          rm -rf "$VERIFY_DIR"
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
           TAG="${{ steps.resolve.outputs.tag }}"
           VER="${{ steps.resolve.outputs.ver }}"
@@ -87,6 +122,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="${{ steps.resolve.outputs.tag }}"
           VER="${{ steps.resolve.outputs.ver }}"
           REPO="${{ github.repository }}"
@@ -127,6 +163,7 @@ jobs:
           AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
           AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
         run: |
+          set -euo pipefail
           set +x
           VER="${{ steps.resolve.outputs.ver }}"
           SRC_SHA="${{ steps.sums.outputs.src_sha }}"
@@ -182,6 +219,7 @@ jobs:
           AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
           AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
         run: |
+          set -euo pipefail
           set +x
           trap 'rm -rf /root/.ssh/id_aur /tmp/aur-* /tmp/repo-master /tmp/SHA256SUMS' EXIT
 

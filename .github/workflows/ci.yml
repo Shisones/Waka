@@ -13,16 +13,47 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check:
-    name: Lint & Test
+    name: Lint, Test & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: archlinux:base-devel
     steps:
       - uses: actions/checkout@v4
+
       - name: Install dependencies
         run: pacman -Syu --noconfirm git rust
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
       - name: Test
         run: cargo test --locked
+
+      - name: Release build & asset check
+        env:
+          WAKA_GEN_DIR: ${{ github.workspace }}/target/assets
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          ./target/release/waka --version
+          for f in waka.bash _waka waka.fish waka.1; do
+            test -s "target/assets/${f}"
+          done

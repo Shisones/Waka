@@ -1,6 +1,6 @@
 [package]
 name = "waka"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 description = "A front-end for libalpm, inspired by nala"

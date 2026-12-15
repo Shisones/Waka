@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.1
+
+### Fixed
+
+- Rank local and nearby mirrors by core.db throughput in waka fetch
+- Preserve symlink ownership, epoched cache matching, and summary output on abort
+
+### Changed
+
+- Remove check() from PKGBUILD so AUR installs skip duplicate test builds
+
 ## v0.2.0
 
 ### Added

@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.2.0
+
+### Added
+
+- Install groups, repo-qualified names and providers
+- Add mirror ranker, structured history undo/redo, Arch queries, and transaction safety fixes
+
+### Fixed
+
+- Make output assertions color-agnostic
+- Read paths from pacman.conf, run hooks, honor CheckSpace, default ParallelDownloads to 1
+- Harden panic safety, SIGPIPE handling, DB locking, and non-TTY checks
+
+### Changed
+
+- Fix clippy warnings
+- Generate shell completions and man page
+- Add transaction, mirror, history journal, and query tests
+- Fix Arch PKGBUILDs for LTO and host target, add crate metadata and docs
+- Harden CI and automate SemVer versioning, release checksums, and AUR publish
+- Rewrite README with installation guide and live feature screenshots
+
 ## v0.1.7
 
 ### Fixed

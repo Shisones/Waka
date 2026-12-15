@@ -2,15 +2,46 @@ name: CI
 
 on:
   push:
+    branches:
+      - master
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  test:
+  check:
+    name: Lint, Test & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: archlinux:base-devel
     steps:
       - uses: actions/checkout@v4
+
       - name: Install dependencies
         run: pacman -Syu --noconfirm git rust
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
       - name: Test
         run: cargo test --locked
+
+      - name: Release build and asset check
+        env:
+          WAKA_GEN_DIR: ${{ github.workspace }}/target/assets
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          ./target/release/waka --version
+          for f in waka.bash _waka waka.fish waka.1; do
+            test -s "target/assets/${f}"
+          done

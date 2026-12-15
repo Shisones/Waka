@@ -1,73 +1,493 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'SemVer bump (auto inspects conventional commits since latest tag)'
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      publish_aur:
+        description: 'Push updated PKGBUILDs to AUR'
+        required: false
+        default: true
+        type: boolean
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag to release (e.g. v0.1.6)'
-        required: true
-        type: string
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   release:
+    name: Version, Build, Release & Publish
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     container:
       image: archlinux:base-devel
     steps:
-      - name: Install git
-        run: pacman -Syu --noconfirm git
+      - name: Install base tools
+        run: pacman -Syu --noconfirm git curl openssh github-cli rust python
 
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ github.event_name == 'push' && github.ref || 'master' }}
+          fetch-depth: 0
 
-      - name: Install build dependencies
-        run: pacman -S --noconfirm rust curl github-cli
-
-      - name: Test
-        run: cargo test --locked
-
-      - name: Build release binary
-        run: cargo build --release --locked
-
-      - name: Determine release tag
+      - name: Resolve or compute SemVer version
         id: resolve
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="$GITHUB_REF_NAME"
-          fi
-          if [ -z "$TAG" ]; then
-            echo "::error::No tag provided" >&2
-            exit 1
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          id -u builder >/dev/null 2>&1 || useradd -m builder
 
-      - name: Package asset
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '${TAG}' is not valid SemVer (expected vMAJOR.MINOR.PATCH)" >&2
+              exit 1
+            fi
+            VER="${TAG#v}"
+            CARGO_VER=$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -1)
+            if [ "$CARGO_VER" != "$VER" ]; then
+              echo "::error::Tag ${TAG} does not match Cargo.toml version ${CARGO_VER}" >&2
+              exit 1
+            fi
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "ver=$VER" >> "$GITHUB_OUTPUT"
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BUMP="${{ github.event.inputs.bump || 'auto' }}"
+          VER=$(python3 - "$BUMP" <<'PY'
+          import re, subprocess, sys
+
+          bump = sys.argv[1]
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+
+          tags = [
+              t for t in git("tag", "-l", "v*", "--sort=-v:refname").splitlines()
+              if re.match(r"^v\d+\.\d+\.\d+$", t)
+          ]
+          if tags:
+              latest = tags[0]
+              major, minor, patch = map(int, latest[1:].split("."))
+              log_range = f"{latest}..HEAD"
+          else:
+              latest = None
+              major, minor, patch = 0, 0, 0
+              log_range = "HEAD"
+
+          raw = git("log", log_range, "--reverse", "--format=%s%x1f%b%x1e")
+          commits = []
+          for rec in raw.split("\x1e"):
+              rec = rec.strip()
+              if not rec:
+                  continue
+              parts = rec.split("\x1f", 1)
+              subj = parts[0].strip()
+              body = parts[1].strip() if len(parts) > 1 else ""
+              if re.match(r"^chore\(release\):", subj) or subj.startswith("chore: update checksums for "):
+                  continue
+              commits.append((subj, body))
+
+          if not commits:
+              print(f"::error::No releasable commits since {latest or 'initial commit'}", file=sys.stderr)
+              sys.exit(1)
+
+          if bump == "major":
+              new_ver = f"{major + 1}.0.0"
+          elif bump == "minor":
+              new_ver = f"{major}.{minor + 1}.0"
+          elif bump == "patch":
+              new_ver = f"{major}.{minor}.{patch + 1}"
+          elif bump == "auto":
+              has_breaking = any(
+                  re.match(r"^[a-z]+(\([^)]+\))?!:", s) or "BREAKING CHANGE:" in b
+                  for s, b in commits
+              )
+              has_feat = any(re.match(r"^feat(\([^)]+\))?:", s) for s, _ in commits)
+              if has_breaking:
+                  new_ver = f"{major + 1}.0.0" if major >= 1 else f"0.{minor + 1}.0"
+              elif has_feat:
+                  new_ver = f"{major}.{minor + 1}.0"
+              else:
+                  new_ver = f"{major}.{minor}.{patch + 1}"
+          else:
+              print(f"::error::Unknown bump mode '{bump}'", file=sys.stderr)
+              sys.exit(1)
+
+          # Update Cargo.toml ([package] version only)
+          cargo_toml = open("Cargo.toml").read()
+          cargo_toml = re.sub(
+              r'(?ms)(^\[package\]\s.*?^version = )"[^"]+"',
+              rf'\g<1>"{new_ver}"',
+              cargo_toml,
+              count=1,
+          )
+          open("Cargo.toml", "w").write(cargo_toml)
+
+          # Update Cargo.lock (waka package entry only)
+          cargo_lock = open("Cargo.lock").read()
+          cargo_lock = re.sub(
+              r'(?m)(^name = "waka"\nversion = )"[^"]+"',
+              rf'\g<1>"{new_ver}"',
+              cargo_lock,
+              count=1,
+          )
+          open("Cargo.lock", "w").write(cargo_lock)
+
+          # Update PKGBUILD and dist/PKGBUILD
+          for path in ("PKGBUILD", "dist/PKGBUILD"):
+              text = open(path).read()
+              text = re.sub(r'^pkgver=.*$', f'pkgver={new_ver}', text, count=1, flags=re.M)
+              text = re.sub(r'^pkgrel=.*$', 'pkgrel=1', text, count=1, flags=re.M)
+              open(path, "w").write(text)
+
+          # Update CHANGELOG.md from conventional commits
+          added, fixed, changed = [], [], []
+          for subj, _ in commits:
+              m = re.match(r"^([a-z]+)(?:\([^)]+\))?!?:\s*(.+)$", subj)
+              if m:
+                  kind, desc = m.group(1), m.group(2).strip()
+                  line = f"- {desc[0].upper()}{desc[1:]}" if desc else f"- {subj}"
+                  if kind == "feat":
+                      added.append(line)
+                  elif kind == "fix":
+                      fixed.append(line)
+                  else:
+                      changed.append(line)
+              else:
+                  changed.append(f"- {subj}")
+
+          section = [f"## v{new_ver}", ""]
+          if added:
+              section += ["### Added", "", *added, ""]
+          if fixed:
+              section += ["### Fixed", "", *fixed, ""]
+          if changed:
+              section += ["### Changed", "", *changed, ""]
+          entry_text = "\n".join(section).rstrip() + "\n\n"
+
+          cl = open("CHANGELOG.md").read()
+          if f"## v{new_ver}\n" not in cl:
+              cl = re.sub(r"^(# Changelog\n\n)", rf"\1{entry_text}", cl, count=1)
+              open("CHANGELOG.md", "w").write(cl)
+
+          print(new_ver)
+          PY
+          )
+
+          rm -rf /tmp/srcinfo-gen
+          mkdir -p /tmp/srcinfo-gen/src /tmp/srcinfo-gen/bin
+          cp PKGBUILD /tmp/srcinfo-gen/src/PKGBUILD
+          cp dist/PKGBUILD /tmp/srcinfo-gen/bin/PKGBUILD
+          chown -R builder:builder /tmp/srcinfo-gen
+          runuser -u builder -- bash -c 'cd /tmp/srcinfo-gen/src && makepkg --printsrcinfo > .SRCINFO'
+          runuser -u builder -- bash -c 'cd /tmp/srcinfo-gen/bin && makepkg --printsrcinfo > .SRCINFO'
+          cp /tmp/srcinfo-gen/src/.SRCINFO .SRCINFO
+          cp /tmp/srcinfo-gen/bin/.SRCINFO dist/.SRCINFO
+          rm -rf /tmp/srcinfo-gen
+
+          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "bumped=true" >> "$GITHUB_OUTPUT"
+
+      - name: Lint and test
         run: |
+          set -euo pipefail
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Commit and tag release locally
+        if: ${{ steps.resolve.outputs.bumped == 'true' }}
+        env:
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+        run: |
+          set -euo pipefail
           TAG="${{ steps.resolve.outputs.tag }}"
+          VER="${{ steps.resolve.outputs.ver }}"
+          GIT_NAME="${AUR_USERNAME:-Shisones}"
+          GIT_EMAIL="${AUR_EMAIL:-126447666+Shisones@users.noreply.github.com}"
+
+          git config user.name "$GIT_NAME"
+          git config user.email "$GIT_EMAIL"
+          git add Cargo.toml Cargo.lock PKGBUILD .SRCINFO dist/PKGBUILD dist/.SRCINFO CHANGELOG.md
+          git commit -m "chore(release): ${VER}"
+          git tag -a "$TAG" -m "Release ${VER}"
+
+      - name: Build and verify release binary
+        env:
+          WAKA_GEN_DIR: ${{ github.workspace }}/target/assets
+        run: |
+          set -euo pipefail
+          VER="${{ steps.resolve.outputs.ver }}"
+          cargo build --release --locked
+
           mkdir -p dist
           cp target/release/waka dist/waka
           cp LICENSE dist/LICENSE
-          tar -C dist -czf "dist/waka-${TAG#v}-x86_64.tar.gz" waka LICENSE
+          cp target/assets/waka.bash target/assets/_waka target/assets/waka.fish target/assets/waka.1 dist/
+          tar -C dist -czf "dist/waka-${VER}-x86_64.tar.gz" waka LICENSE waka.bash _waka waka.fish waka.1
 
-      - name: Publish release
+          VERIFY_DIR="/tmp/verify-release"
+          rm -rf "$VERIFY_DIR"
+          mkdir -p "$VERIFY_DIR"
+          tar -xzf "dist/waka-${VER}-x86_64.tar.gz" -C "$VERIFY_DIR"
+          for f in waka LICENSE waka.bash _waka waka.fish waka.1; do
+            test -s "${VERIFY_DIR}/${f}"
+          done
+          OUT=$("${VERIFY_DIR}/waka" --version)
+          if [[ "$OUT" != "waka ${VER}"* ]] || [[ "$OUT" == *".dirty"* ]]; then
+            echo "::error::Unexpected --version output: ${OUT}" >&2
+            exit 1
+          fi
+          rm -rf "$VERIFY_DIR"
+
+      - name: Push release commit and tag
+        if: ${{ steps.resolve.outputs.bumped == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          set -euo pipefail
+          set +x
           TAG="${{ steps.resolve.outputs.tag }}"
-          ASSET="dist/waka-${TAG#v}-x86_64.tar.gz"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git push origin HEAD:master
+          git push origin "$TAG"
+          git remote set-url origin "https://github.com/${{ github.repository }}.git"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.resolve.outputs.tag }}"
+          VER="${{ steps.resolve.outputs.ver }}"
+          ASSET="dist/waka-${VER}-x86_64.tar.gz"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
           else
             gh release create "$TAG" "$ASSET" --generate-notes
           fi
+
+      - name: Compute and upload release SHA256SUMS
+        id: sums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.resolve.outputs.tag }}"
+          VER="${{ steps.resolve.outputs.ver }}"
+          REPO="${{ github.repository }}"
+
+          SRC_TAR="/tmp/waka-${VER}.tar.gz"
+          BIN_TAR="/tmp/waka-${VER}-x86_64.tar.gz"
+
+          curl -fsSL --retry 5 --retry-delay 2 \
+            "https://github.com/${REPO}/archive/${TAG}.tar.gz" -o "$SRC_TAR"
+          curl -fsSL --retry 5 --retry-delay 2 \
+            "https://github.com/${REPO}/releases/download/${TAG}/waka-${VER}-x86_64.tar.gz" -o "$BIN_TAR"
+
+          SRC_SHA=$(sha256sum "$SRC_TAR" | awk '{print $1}')
+          BIN_SHA=$(sha256sum "$BIN_TAR" | awk '{print $1}')
+          LOCAL_BIN_SHA=$(sha256sum "dist/waka-${VER}-x86_64.tar.gz" | awk '{print $1}')
+
+          if [ "$BIN_SHA" != "$LOCAL_BIN_SHA" ]; then
+            echo "::error::Uploaded binary checksum mismatch" >&2
+            exit 1
+          fi
+          for h in "$SRC_SHA" "$BIN_SHA"; do
+            if ! [[ "$h" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid SHA-256: $h" >&2
+              exit 1
+            fi
+          done
+
+          printf '%s  waka-%s-x86_64.tar.gz\n%s  waka-%s.tar.gz\n' \
+            "$BIN_SHA" "$VER" "$SRC_SHA" "$VER" > /tmp/SHA256SUMS
+          gh release upload "$TAG" /tmp/SHA256SUMS --clobber
+
+          echo "src_sha=$SRC_SHA" >> "$GITHUB_OUTPUT"
+          echo "bin_sha=$BIN_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Update, verify, and commit PKGBUILDs on master
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+        run: |
+          set -euo pipefail
+          set +x
+          VER="${{ steps.resolve.outputs.ver }}"
+          SRC_SHA="${{ steps.sums.outputs.src_sha }}"
+          BIN_SHA="${{ steps.sums.outputs.bin_sha }}"
+          GIT_NAME="${AUR_USERNAME:-Shisones}"
+          GIT_EMAIL="${AUR_EMAIL:-126447666+Shisones@users.noreply.github.com}"
+
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+
+          rm -rf /tmp/repo-master
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" /tmp/repo-master
+          cd /tmp/repo-master
+          git checkout master
+          git config user.name "$GIT_NAME"
+          git config user.email "$GIT_EMAIL"
+
+          python3 - "$VER" "$SRC_SHA" "$BIN_SHA" <<'PY'
+          import re, sys
+
+          ver, src_sha, bin_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          def update_pkgbuild(path, new_ver, new_sha):
+              text = open(path).read()
+              cur_ver = re.search(r'^pkgver=(.+)$', text, re.M)
+              old_ver = cur_ver.group(1).strip() if cur_ver else ""
+              text = re.sub(r'^pkgver=.*$', f'pkgver={new_ver}', text, count=1, flags=re.M)
+              if old_ver != new_ver:
+                  text = re.sub(r'^pkgrel=.*$', 'pkgrel=1', text, count=1, flags=re.M)
+              text = re.sub(r'^sha256sums=\(.*?\)', f"sha256sums=('{new_sha}')", text, count=1, flags=re.M | re.S)
+              open(path, 'w').write(text)
+
+          update_pkgbuild('PKGBUILD', ver, src_sha)
+          update_pkgbuild('dist/PKGBUILD', ver, bin_sha)
+          PY
+
+          chown -R builder:builder /tmp/repo-master
+          runuser -u builder -- bash -c 'cd /tmp/repo-master && makepkg --printsrcinfo > .SRCINFO && makepkg --verifysource --clean'
+          runuser -u builder -- bash -c 'cd /tmp/repo-master/dist && makepkg --printsrcinfo > .SRCINFO && makepkg --verifysource --clean'
+          rm -f /tmp/repo-master/*.tar.gz /tmp/repo-master/dist/*.tar.gz
+
+          git config --system --add safe.directory /tmp/repo-master
+          git add PKGBUILD .SRCINFO dist/PKGBUILD dist/.SRCINFO
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update checksums for ${VER}"
+            git push origin master
+          fi
+          git remote set-url origin "https://github.com/${{ github.repository }}.git"
+
+      - name: Publish to AUR
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_aur }}
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+        run: |
+          set -euo pipefail
+          set +x
+          trap 'rm -rf /root/.ssh/id_aur /tmp/aur-* /tmp/repo-master /tmp/SHA256SUMS' EXIT
+
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::warning::AUR_SSH_PRIVATE_KEY secret is not set; skipping AUR push"
+            exit 0
+          fi
+
+          VER="${{ steps.resolve.outputs.ver }}"
+          SRC_SHA="${{ steps.sums.outputs.src_sha }}"
+          BIN_SHA="${{ steps.sums.outputs.bin_sha }}"
+          GIT_NAME="${AUR_USERNAME:-Shisones}"
+          GIT_EMAIL="${AUR_EMAIL:-126447666+Shisones@users.noreply.github.com}"
+
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+
+          umask 077
+          mkdir -p /root/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" | tr -d '\r' > /root/.ssh/id_aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> /root/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i /root/.ssh/id_aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+          publish_pkg() {
+            local pkg="$1"
+            local src_pkgbuild="$2"
+            local new_sha="$3"
+            local work="/tmp/aur-${pkg}"
+
+            rm -rf "$work"
+            git clone "ssh://aur@aur.archlinux.org/${pkg}.git" "$work"
+            cd "$work"
+            git config user.name "$GIT_NAME"
+            git config user.email "$GIT_EMAIL"
+
+            local next_rel
+            next_rel=$(python3 - "$work/PKGBUILD" "$src_pkgbuild" "$VER" "$new_sha" <<'PY'
+          import os, re, sys
+
+          aur_path, src_path, new_ver, new_sha = sys.argv[1:5]
+          if not os.path.exists(aur_path):
+              print(1)
+              sys.exit(0)
+
+          def normalize(text, ver, sha):
+              text = re.sub(r'^pkgver=.*$', f'pkgver={ver}', text, count=1, flags=re.M)
+              text = re.sub(r'^pkgrel=.*$', 'pkgrel=1', text, count=1, flags=re.M)
+              text = re.sub(r'^sha256sums=\(.*?\)', f"sha256sums=('{sha}')", text, count=1, flags=re.M | re.S)
+              return text
+
+          old_text = open(aur_path).read()
+          cur_ver = re.search(r'^pkgver=(.+)$', old_text, re.M)
+          cur_rel = re.search(r'^pkgrel=(\d+)$', old_text, re.M)
+          cur_sha = re.search(r'^sha256sums=\((.*?)\)', old_text, re.M | re.S)
+          old_ver = cur_ver.group(1).strip() if cur_ver else ""
+          old_rel = int(cur_rel.group(1)) if cur_rel else 1
+          old_sha = cur_sha.group(1).strip().strip("'\"") if cur_sha else ""
+
+          if old_ver != new_ver:
+              print(1)
+              sys.exit(0)
+
+          new_text = open(src_path).read()
+          if old_sha != new_sha or normalize(old_text, new_ver, new_sha) != normalize(new_text, new_ver, new_sha):
+              print(old_rel + 1)
+          else:
+              print(old_rel)
+          PY
+            )
+
+            cp "$src_pkgbuild" "$work/PKGBUILD"
+            python3 - "$work/PKGBUILD" "$VER" "$next_rel" "$new_sha" <<'PY'
+          import re, sys
+          path, ver, rel, sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          text = open(path).read()
+          text = re.sub(r'^pkgver=.*$', f'pkgver={ver}', text, count=1, flags=re.M)
+          text = re.sub(r'^pkgrel=.*$', f'pkgrel={rel}', text, count=1, flags=re.M)
+          text = re.sub(r'^sha256sums=\(.*?\)', f"sha256sums=('{sha}')", text, count=1, flags=re.M | re.S)
+          open(path, 'w').write(text)
+          PY
+
+            chown -R builder:builder "$work"
+            runuser -u builder -- bash -c "cd '$work' && makepkg --printsrcinfo > .SRCINFO && makepkg --verifysource --clean"
+            rm -f "$work"/*.tar.gz
+
+            git config --system --add safe.directory "$work"
+            git add PKGBUILD .SRCINFO
+            if git diff --cached --quiet; then
+              echo "${pkg} is already up to date"
+              return 0
+            fi
+            git commit -m "chore: update ${pkg} to ${VER}-${next_rel}"
+            git push origin master
+          }
+
+          publish_pkg "waka" "/tmp/repo-master/PKGBUILD" "$SRC_SHA"
+          publish_pkg "waka-bin" "/tmp/repo-master/dist/PKGBUILD" "$BIN_SHA"

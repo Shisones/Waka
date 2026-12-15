@@ -6,7 +6,14 @@ fn read(path: &str) -> String {
 
 #[test]
 fn pkgbuild_disables_the_debug_package() {
-    assert!(read("PKGBUILD").contains("options=('!debug')"));
+    let pkgbuild = read("PKGBUILD");
+    assert!(pkgbuild.contains("'!debug'"), "{pkgbuild}");
+    assert!(pkgbuild.contains("'!lto'"), "{pkgbuild}");
+    assert!(
+        pkgbuild.contains("cargo fetch --locked --target"),
+        "PKGBUILD must scope cargo fetch to the host target: {pkgbuild}"
+    );
+    assert!(read("dist/PKGBUILD").contains("'!debug'"));
 }
 
 #[test]

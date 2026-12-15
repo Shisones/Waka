@@ -25,6 +25,7 @@ prepare() {
 build() {
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
+    export WAKA_GEN_DIR="$srcdir/$pkgname-$pkgver/target/assets"
     cd "$srcdir/$pkgname-$pkgver"
     cargo build --frozen --release --all-features
 }
@@ -39,4 +40,8 @@ package() {
     cd "$srcdir/$pkgname-$pkgver"
     install -Dm755 -t "$pkgdir/usr/bin" "target/release/$pkgname"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 target/assets/waka.bash "$pkgdir/usr/share/bash-completion/completions/waka"
+    install -Dm644 target/assets/_waka "$pkgdir/usr/share/zsh/site-functions/_waka"
+    install -Dm644 target/assets/waka.fish "$pkgdir/usr/share/fish/vendor_completions.d/waka.fish"
+    install -Dm644 target/assets/waka.1 "$pkgdir/usr/share/man/man1/waka.1"
 }

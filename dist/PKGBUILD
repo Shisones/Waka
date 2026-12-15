@@ -17,4 +17,8 @@ sha256sums=('23ace617dcc1b05a81d8e810b309d40f6785a11bab7953ecf58326a4ea21792b')
 package() {
     install -Dm755 "$srcdir/waka" "$pkgdir/usr/bin/waka"
     install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$srcdir/waka.bash" "$pkgdir/usr/share/bash-completion/completions/waka"
+    install -Dm644 "$srcdir/_waka" "$pkgdir/usr/share/zsh/site-functions/_waka"
+    install -Dm644 "$srcdir/waka.fish" "$pkgdir/usr/share/fish/vendor_completions.d/waka.fish"
+    install -Dm644 "$srcdir/waka.1" "$pkgdir/usr/share/man/man1/waka.1"
 }

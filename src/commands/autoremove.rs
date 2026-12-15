@@ -48,7 +48,7 @@ pub fn run(assume_yes: bool) -> Result<()> {
     }
 
     let shared = callbacks::callbacks(h, "Autoremove", assume_yes);
-    shared.lock().unwrap().render();
+    crate::lock_or_recover(&shared).render();
 
     let mut tx = transaction::start_trans(h, alpm::TransFlag::CASCADE | alpm::TransFlag::RECURSE)?;
     for (name, _, _) in &orphans {
@@ -63,7 +63,7 @@ pub fn run(assume_yes: bool) -> Result<()> {
     };
     if let Some((msg, detail)) = prep_err {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         if let Some(d) = detail { return Err(anyhow::anyhow!("{}: {}", msg, d)); }
         return Err(anyhow::anyhow!("{}", msg));
     }
@@ -75,7 +75,7 @@ pub fn run(assume_yes: bool) -> Result<()> {
         .map(|pkg| pkg.name().to_string())
     {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         return Err(anyhow::anyhow!(
             "refusing to remove held package '{held}' (HoldPkg in pacman.conf)"
         ));
@@ -90,7 +90,7 @@ pub fn run(assume_yes: bool) -> Result<()> {
         .map(|pkg| pkg.name().to_string())
         .collect();
     if !extras.is_empty() && !assume_yes {
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         println!();
         println!(" Additional packages will be removed:");
         for name in &extras {
@@ -105,7 +105,7 @@ pub fn run(assume_yes: bool) -> Result<()> {
 
     let snapshot = TransactionSnapshot::capture(&tx, &[], false);
     {
-        let mut state = shared.lock().unwrap();
+        let mut state = crate::lock_or_recover(&shared);
         state.log.push(format!("{}...", style::cyan("Removing orphaned packages")));
     }
     tx.begin_commit();

@@ -276,7 +276,7 @@ fn replay_entry(id: u64, undo: bool, assume_yes: bool) -> Result<()> {
     };
     if let Some((msg, detail)) = prep_err {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         if let Some(d) = detail {
             return Err(anyhow::anyhow!("{}: {}", msg, d));
         }
@@ -295,7 +295,7 @@ fn replay_entry(id: u64, undo: bool, assume_yes: bool) -> Result<()> {
         .map(|pkg| pkg.name().to_string())
     {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         return Err(anyhow::anyhow!(
             "refusing to remove held package '{held}' (HoldPkg in pacman.conf)"
         ));
@@ -335,7 +335,7 @@ fn replay_entry(id: u64, undo: bool, assume_yes: bool) -> Result<()> {
 
     if !assume_yes && !render::confirm(&style::bold("\n Do you want to continue? [Y/n] ")) {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         eprintln!(" {}", style::red("Aborted."));
         return Err(crate::aborted());
     }
@@ -346,7 +346,7 @@ fn replay_entry(id: u64, undo: bool, assume_yes: bool) -> Result<()> {
             .iter()
             .map(|pkg| (pkg.name().to_string(), pkg.download_size()))
             .collect();
-        let mut state = shared.lock().unwrap();
+        let mut state = crate::lock_or_recover(&shared);
         state.prepare_download(add.len(), &sizes);
         state.render();
     }

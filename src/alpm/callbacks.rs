@@ -18,7 +18,7 @@ pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mute
     let s = Arc::clone(&shared);
     handle.set_dl_cb(s, |filename, event, arc| {
         let fname = filename.rsplit('/').next().unwrap_or(filename);
-        let mut state = arc.lock().unwrap();
+        let mut state = crate::lock_or_recover(arc);
         match event.event() {
             DownloadEvent::Init(_) => {
                 if fname.ends_with(".sig") {
@@ -80,12 +80,12 @@ pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mute
 
     let s = Arc::clone(&shared);
     handle.set_progress_cb(s, |_, _, _, _, _, arc| {
-        arc.lock().unwrap().render();
+        crate::lock_or_recover(arc).render();
     });
 
     let s = Arc::clone(&shared);
     handle.set_event_cb(s, |event, arc| {
-        let mut state = arc.lock().unwrap();
+        let mut state = crate::lock_or_recover(arc);
         match event.event() {
             Event::ResolveDepsStart => {
                 state.log.push(style::cyan("Resolving dependencies").to_string());
@@ -155,7 +155,7 @@ pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mute
         if msg.is_empty() {
             return;
         }
-        let mut state = arc.lock().unwrap();
+        let mut state = crate::lock_or_recover(arc);
         state.log.push(format!("{} {msg}", style::yellow("warning:")));
         state.render();
     });
@@ -164,7 +164,7 @@ pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mute
     handle.set_question_cb(s, move |q, arc| {
         use alpm::Question;
         let pause = |arc: &Arc<Mutex<render::DownloadState>>| {
-            arc.lock().unwrap().done();
+            crate::lock_or_recover(arc).done();
         };
         let note = match q.question() {
             Question::InstallIgnorepkg(mut q) => {
@@ -280,7 +280,7 @@ pub fn callbacks(handle: &alpm::Alpm, title: &str, assume_yes: bool) -> Arc<Mute
                 if skip { "skipped removal" } else { "proceeding with removal" }
             }
         };
-        let mut state = arc.lock().unwrap();
+        let mut state = crate::lock_or_recover(arc);
         state.log.push(format!(" {}", style::dim(note)));
         state.render();
     });

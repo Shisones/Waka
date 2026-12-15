@@ -10,7 +10,12 @@ pub mod pkg;
 pub mod sys;
 pub mod version;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+
+/// Lock a mutex, recovering the inner value if a previous holder panicked.
+pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
 
 static LOCKFILE: Mutex<Option<String>> = Mutex::new(None);
 

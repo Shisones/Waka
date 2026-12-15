@@ -59,13 +59,13 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
     };
     if let Some((msg, detail)) = prep_err {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         if let Some(d) = detail { return Err(anyhow::anyhow!("{}: {}", msg, d)); }
         return Err(anyhow::anyhow!("{}", msg));
     }
 
     // Keep the prepare box visible above the summary; reset only its row count.
-    shared.lock().unwrap().rendered = 0;
+    crate::lock_or_recover(&shared).rendered = 0;
 
     let rm = tx.trans_remove();
     if let Some(held) = rm
@@ -74,7 +74,7 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
         .map(|pkg| pkg.name().to_string())
     {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         return Err(anyhow::anyhow!(
             "refusing to remove held package '{held}' (HoldPkg in pacman.conf)"
         ));
@@ -101,14 +101,14 @@ pub fn run(packages: &[String], assume_yes: bool) -> Result<()> {
 
     if !assume_yes && !render::confirm(&style::bold("\n Do you want to continue? [Y/n] ")) {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         eprintln!(" {}", style::red("Aborted."));
         return Err(crate::aborted());
     }
 
     let snapshot = TransactionSnapshot::capture(&tx, &[], false);
     {
-        let mut state = shared.lock().unwrap();
+        let mut state = crate::lock_or_recover(&shared);
         state.log.push(format!("{}...", style::cyan("Removing packages")));
     }
     tx.begin_commit();

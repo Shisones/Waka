@@ -27,13 +27,6 @@ build() {
     cargo build --frozen --release --all-features
 }
 
-check() {
-    export RUSTUP_TOOLCHAIN=stable
-    export CARGO_TARGET_DIR=target
-    cd "$srcdir/Waka-$pkgver"
-    cargo test --frozen --all-features
-}
-
 package() {
     cd "$srcdir/Waka-$pkgver"
     install -Dm755 -t "$pkgdir/usr/bin" "target/release/$pkgname"

@@ -13,6 +13,10 @@ fn pkgbuild_disables_the_debug_package() {
         pkgbuild.contains("cargo fetch --locked --target"),
         "PKGBUILD must scope cargo fetch to the host target: {pkgbuild}"
     );
+    assert!(
+        !pkgbuild.contains("check()"),
+        "PKGBUILD must not run tests during AUR install (covered by CI): {pkgbuild}"
+    );
     assert!(read("dist/PKGBUILD").contains("'!debug'"));
 }
 

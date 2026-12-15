@@ -1,5 +1,44 @@
 # Changelog
 
+## v0.1.8
+
+### Added
+
+- Parallel Arch mirror benchmarking and atomic `/etc/pacman.d/mirrorlist`
+  updates with `.bak` backup in `waka fetch` (`-c`, `-n`, `--http`, `--auto`,
+  `--dry-run`).
+- Structured transaction history journal (`/var/lib/waka/history.json`) with
+  `waka history info`, `undo`, `redo`, and `clear`, falling back to
+  `/var/log/pacman.log` when empty.
+- Local query and package management commands: `waka owns` (`-Qo`),
+  `waka files` (`-Ql`), `waka mark` (`-D`), `list -o` / `-f`, `search -n` /
+  `-i`, `install --needed` / `--asdeps`, `upgrade --ignore` / `-f`, and
+  `update -f`.
+- Install target resolution for groups, `repo/pkg`, `repo/group`, and virtual
+  providers (with interactive provider selection when multiple match), plus
+  group removal in `waka remove`.
+- Generated bash, zsh, and fish shell completions and `waka.1` man page
+  installed by the PKGBUILDs.
+- Expanded `waka.conf` options (`auto_remove`, `fetch_country`, `fetch_count`,
+  `fetch_https_only`).
+
+### Fixed
+
+- Register `/etc/pacman.d/hooks/` and `HookDir` entries from `pacman.conf`.
+- Honor `CheckSpace`, `DisableDownloadTimeout`, `RootDir`, `DBPath`,
+  `LogFile`, `GPGDir`, and `[options]` `Include` paths; default
+  `ParallelDownloads` to 1 to match pacman.
+- Release libalpm transactions and `db.lck` automatically via an RAII guard on
+  early errors.
+- Exclude installed optional dependencies (`optional_for`) from `waka autoremove`.
+- Show conflicting file paths on file conflicts, version constraints on
+  unsatisfied dependencies, and key fingerprint/UID on PGP key import prompts.
+- Prevent the 50ms render throttle from dropping the final commit status line.
+- Show `Old Ver` and true `Net Change` when reinstalling or upgrading via
+  `waka install`, and omit `0 packages as dependencies` in `waka remove`.
+- Fix `waka update` upgradable count to respect `IgnorePkg`, `IgnoreGroup`, and
+  repo priority/usage.
+
 ## v0.1.7
 
 ### Fixed

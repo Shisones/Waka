@@ -51,3 +51,24 @@ fn root_hint_has_no_markdown() {
     assert!(!hint.contains('`'), "{hint}");
     assert!(hint.contains("'sudo waka upgrade'"), "{hint}");
 }
+
+#[test]
+fn piped_stdout_does_not_panic_on_broken_pipe() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_waka"))
+        .args(["files", "bash"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buf = [0u8; 16];
+        let _ = stdout.read(&mut buf);
+        drop(stdout);
+    }
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(!stderr.contains("Broken pipe"), "{stderr}");
+}

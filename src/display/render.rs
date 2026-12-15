@@ -296,7 +296,7 @@ impl DownloadState {
         out
     }
 
-    /// Bar with the percentage on the left; ETA, size, and speed below.
+    /// Bar with the percentage on the right; ETA, size, and speed below.
     fn progress_rows(&self, w: usize) -> Vec<String> {
         let pct = if self.total_bytes > 0 {
             (self.completed_bytes as f64 / self.total_bytes as f64 * 100.0).min(100.0)

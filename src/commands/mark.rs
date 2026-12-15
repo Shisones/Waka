@@ -1,4 +1,4 @@
-use crate::alpm::handle::AlpmHandle;
+use crate::alpm::{handle::AlpmHandle, transaction};
 use crate::display::{draw, style};
 use crate::sys::require_root;
 use anyhow::Result;
@@ -13,8 +13,7 @@ pub fn run(asexplicit: bool, asdeps: bool, packages: &[String]) -> Result<()> {
         ));
     }
     require_root()?;
-    let handle = AlpmHandle::new()?;
-    let local = handle.handle.localdb();
+    let mut handle = AlpmHandle::new()?;
 
     let reason = if asexplicit {
         alpm::PackageReason::Explicit
@@ -23,6 +22,9 @@ pub fn run(asexplicit: bool, asdeps: bool, packages: &[String]) -> Result<()> {
     };
     let label = if asexplicit { "explicit" } else { "dependency" };
 
+    let tx = transaction::start_trans(&mut handle.handle, alpm::TransFlag::NONE)?;
+    let local = tx.localdb();
+
     let mut missing = Vec::new();
     for name in packages {
         if local.pkg(name.as_str()).is_err() {
@@ -30,6 +32,7 @@ pub fn run(asexplicit: bool, asdeps: bool, packages: &[String]) -> Result<()> {
         }
     }
     if !missing.is_empty() {
+        tx.finish();
         return Err(anyhow::anyhow!("target not found: {}", missing.join(", ")));
     }
 
@@ -45,5 +48,6 @@ pub fn run(asexplicit: bool, asdeps: bool, packages: &[String]) -> Result<()> {
             style::green(&draw::sanitize(name))
         );
     }
+    tx.finish();
     Ok(())
 }

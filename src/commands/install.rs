@@ -145,7 +145,7 @@ pub fn run(packages: &[String], needed: bool, asdeps: bool, assume_yes: bool) ->
     };
     if let Some((msg, detail)) = prep_err {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         if let Some(d) = detail { return Err(anyhow::anyhow!("{}: {}", msg, d)); }
         return Err(anyhow::anyhow!("{}", msg));
     }
@@ -158,7 +158,7 @@ pub fn run(packages: &[String], needed: bool, asdeps: bool, assume_yes: bool) ->
 
     if !assume_yes && !render::confirm(&style::bold("\n Do you want to continue? [Y/n] ")) {
         tx.finish();
-        shared.lock().unwrap().done();
+        crate::lock_or_recover(&shared).done();
         eprintln!(" {}", style::red("Aborted."));
         return Err(crate::aborted());
     }
@@ -169,7 +169,7 @@ pub fn run(packages: &[String], needed: bool, asdeps: bool, assume_yes: bool) ->
         .map(|pkg| (pkg.name().to_string(), pkg.download_size()))
         .collect();
     {
-        let mut state = shared.lock().unwrap();
+        let mut state = crate::lock_or_recover(&shared);
         state.prepare_download(add.len(), &sizes);
         state.render();
     }

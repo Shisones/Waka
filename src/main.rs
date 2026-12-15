@@ -2,7 +2,13 @@ use clap::{CommandFactory, FromArgMatches};
 use waka::cli::Cli;
 
 fn main() {
-    ctrlc::set_handler(move || {
+    // Restore default SIGPIPE behavior so piping to head/grep exits cleanly
+    // instead of panicking on BrokenPipe.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
+    if let Err(e) = ctrlc::set_handler(move || {
         let lock_path = waka::constants::lock_file();
         if waka::alpm::transaction::interrupt_active() {
             return;
@@ -11,7 +17,13 @@ fn main() {
             let _ = std::fs::remove_file(&lock_path);
         }
         std::process::exit(130);
-    }).expect("Error setting Ctrl-C handler");
+    }) {
+        eprintln!(
+            "{}",
+            waka::display::style::error(&format!("failed to install Ctrl-C handler: {e}"))
+        );
+        std::process::exit(1);
+    }
 
     let mut cmd = Cli::command();
     cmd = cmd.version(waka::version::full());

@@ -158,3 +158,21 @@ fn format_file_conflict_includes_file_path() {
     assert!(tgt_msg.contains("foo"));
     assert!(tgt_msg.contains("baz"));
 }
+
+#[test]
+fn set_reason_succeeds_under_transaction_lock_and_releases_lock() {
+    let (dir, mut handle) = setup_env("");
+    let lock = dir.path().join("db/db.lck");
+    {
+        let tx = transaction::start_trans(&mut handle.handle, alpm::TransFlag::NONE).unwrap();
+        assert!(lock.exists());
+        let pkg = tx.localdb().pkg("app").unwrap();
+        assert_eq!(pkg.reason(), alpm::PackageReason::Explicit);
+        pkg.set_reason(alpm::PackageReason::Depend).unwrap();
+        assert_eq!(pkg.reason(), alpm::PackageReason::Depend);
+        tx.finish();
+    }
+    assert!(!lock.exists());
+    let desc = std::fs::read_to_string(dir.path().join("db/local/app-1.0-1/desc")).unwrap();
+    assert!(desc.contains("%REASON%\n1"), "{desc}");
+}

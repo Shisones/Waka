@@ -25,7 +25,7 @@ pub(crate) fn with_db_lock<T>(f: impl FnOnce() -> T) -> T {
 pub(crate) fn sync_databases(h: &mut alpm::Alpm, force: bool) -> Result<()> {
     let state = Arc::new(Mutex::new(db::DbSyncState::default()));
     {
-        let mut s = state.lock().unwrap();
+        let mut s = crate::lock_or_recover(&state);
         for syncdb in h.syncdbs() {
             s.bytes.insert(syncdb.name().to_string(), (0, 0));
         }
@@ -46,7 +46,7 @@ pub(crate) fn sync_databases(h: &mut alpm::Alpm, force: bool) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("database update failed: {}", e))?;
 
     let names: Vec<String> = h.syncdbs().iter().map(|d| d.name().to_string()).collect();
-    let mut b = state.lock().unwrap();
+    let mut b = crate::lock_or_recover(&state);
     b.done();
     for line in db::db_sync_lines(&b.bytes, &names) {
         println!("{line}");
@@ -143,7 +143,7 @@ pub(crate) fn commit_epilogue(
     tx.finish();
     let interrupted = transaction::was_interrupted();
     {
-        let mut state = shared.lock().unwrap();
+        let mut state = crate::lock_or_recover(shared);
         state.phase = true;
         state.log.retain(|l| !l.contains(filter));
         match &commit_result {

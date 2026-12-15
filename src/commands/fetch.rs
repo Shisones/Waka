@@ -66,6 +66,11 @@ pub fn run(
 ) -> Result<()> {
     if !dry_run {
         require_root()?;
+        if !auto && !std::io::stdin().is_terminal() {
+            return Err(anyhow::anyhow!(
+                "cannot prompt without a TTY; pass --auto or --dry-run"
+            ));
+        }
     }
     let _ = AlpmHandle::load_paths(&constants::pacman_conf());
     let config = Config::load()?;

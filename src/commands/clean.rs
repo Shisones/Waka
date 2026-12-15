@@ -68,7 +68,8 @@ pub fn run(all: bool, assume_yes: bool) -> Result<()> {
             let entry = entry?;
             let path = entry.path();
             if !path.is_file() { continue; }
-            let fname = path.file_name().unwrap().to_string_lossy().to_string();
+            let Some(name) = path.file_name() else { continue; };
+            let fname = name.to_string_lossy().to_string();
             if should_remove(&fname, all, &installed) {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 doomed.push((path, len));

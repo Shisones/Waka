@@ -1,40 +1,101 @@
 # Waka
 
-A libalpm front-end for Arch Linux.
+A direct libalpm front-end for Arch Linux, inspired by nala.
+
+![waka upgrade](screenshots/upgrade.png)
 
 ## Installation
 
-```
-git clone https://github.com/Shisones/waka
-cd waka
-cargo build --release
-sudo install -m755 target/release/waka /usr/local/bin/
-```
+### Arch package
 
-Or build the package:
+Includes bash, zsh, and fish shell completions and the `waka.1` man page:
 
-```
+```bash
+git clone https://github.com/Shisones/Waka
+cd Waka
 makepkg -si
 ```
 
-Requires Rust, libalpm, and curl.
+### From source
+
+Requires Rust and libalpm (`pacman`).
+
+```bash
+git clone https://github.com/Shisones/Waka
+cd Waka
+WAKA_GEN_DIR=target/assets cargo build --release --locked
+sudo install -Dm755 target/release/waka /usr/local/bin/waka
+```
+
+To install shell completions and the man page manually:
+
+```bash
+sudo install -Dm644 target/assets/waka.bash /usr/share/bash-completion/completions/waka
+sudo install -Dm644 target/assets/_waka /usr/share/zsh/site-functions/_waka
+sudo install -Dm644 target/assets/waka.fish /usr/share/fish/vendor_completions.d/waka.fish
+sudo install -Dm644 target/assets/waka.1 /usr/share/man/man1/waka.1
+```
+
+## Features
+
+### Database sync and upgrades
+
+`waka update` and `waka upgrade` talk directly to libalpm, syncing every configured repository with right-aligned progress bars and displaying a 5-column upgrade table before committing changes. Waka honors `CheckSpace`, runs `/usr/share/libalpm/hooks/` and `/etc/pacman.d/hooks/` (or configured `HookDir` entries), and supports forced refreshes (`-f`), per-run ignores (`--ignore`), and post-upgrade orphan removal (`--autoremove`).
+
+![waka update](screenshots/update.png)
+
+### Package installation and removal
+
+`waka install` handles official packages, groups, `repo/pkg` targets, virtual providers (prompting when several providers match), and staged local `.pkg.tar.*` archives, along with `--needed` and `--asdeps`. Reinstalling or upgrading an already-installed package shows its current version and real size delta. `waka remove` removes targets, reverse dependencies, unused dependencies, and configuration files (`-Rcns`) while enforcing `HoldPkg`. `waka autoremove` leaves packages referenced as optional dependencies intact.
+
+![waka install](screenshots/install.png)
+
+### Parallel mirror ranking
+
+`waka fetch` queries Arch's official mirror status feed, filters by active state, sync recency, protocol, and country (`-c`), benchmarks mirror latency in parallel, and writes `/etc/pacman.d/mirrorlist` atomically after backing up the existing file to `.bak`. Pass `--dry-run` to benchmark without root or `--auto` to write the fastest mirrors non-interactively.
+
+![waka fetch](screenshots/fetch.png)
+
+### Search and package inspection
+
+`waka search` matches all terms across package names and descriptions, with `-n` for name-only matches and `-i` to limit results to installed packages. `waka info` formats package metadata in framed cards and accepts both `pkg` and `repo/pkg`.
+
+![waka search](screenshots/search.png)
+
+![waka info](screenshots/info.png)
+
+### Transaction history, rollback, and file queries
+
+Waka records transactions atomically to `/var/lib/waka/history.json` and falls back to `/var/log/pacman.log` when no journal exists yet. Inspect a transaction with `waka history info <id>`, reverse it with `waka history undo <id>`, or replay it with `waka history redo <id>`. Local query commands cover file ownership (`waka owns`, including binaries on `PATH`), package file lists (`waka files`), orphan and foreign filtering (`waka list -o` / `-f`), and install-reason updates (`waka mark`).
+
+![waka owns, list, and history](screenshots/queries.png)
 
 ## Commands
 
 | Command | Description | pacman | Flags |
 |---|---|---|---|
-| update | Sync databases | -Sy | |
-| upgrade | Refresh and upgrade all packages | -Syu | --autoremove, -y |
-| install <pkg> | Install packages or local .pkg.tar.* files | -S | -y |
-| remove <pkg> | Remove packages, reverse dependencies, unused deps, and config files | -Rcns | -y |
-| autoremove | Remove orphaned packages | | -y |
-| clean | Clear the package cache | | --all, -y |
-| history | View transaction history | | -i <id> |
-| info <pkg> | Show package details | -Qi/-Si | |
-| search <term> | Search package names and descriptions | -Ss | |
-| list | List packages | -Qe | -i, -u |
-| fetch | Download a mirrorlist | | |
+| update | Sync databases | -Sy | -f |
+| upgrade | Refresh and upgrade all packages | -Syu | --autoremove, -f, --ignore <pkg>, -y |
+| install <pkg> | Install packages, groups, providers, or local .pkg.tar.* files | -S | --needed, --asdeps, -y |
+| remove <pkg> | Remove packages, groups, reverse deps, unused deps, and configs | -Rcns | -y |
+| autoremove | Remove orphaned packages | -Qdtq / -Rcs | -y |
+| clean | Clear the package cache | -Sc | --all, -y |
+| history | View, inspect, undo, redo, or clear transaction history | | -i <id>, info, undo, redo, clear |
+| info <pkg> | Show package details (`pkg` or `repo/pkg`) | -Qi/-Si | |
+| search <term> | Search package names and descriptions | -Ss | -n, -i |
+| list | List packages | -Qe/-Q/-Qu/-Qdt/-Qm | -i, -u, -o, -f |
+| owns <path> | Find which package owns a file or command on PATH | -Qo | |
+| files <pkg> | List files owned by installed packages | -Ql | |
+| mark <pkg> | Change install reason of installed packages | -D | --asexplicit, --asdeps |
+| fetch | Benchmark and write the fastest Arch mirrors | | -c <cc>, -n <count>, --http, --auto, --dry-run |
 | meow | I beg, pls meow | | |
+
+<details>
+<summary>CLI help output</summary>
+
+![waka help](screenshots/help.png)
+
+</details>
 
 ## Configuration
 
@@ -42,18 +103,19 @@ Waka reads `/etc/pacman.conf` directly.
 
 `[options]`:
 
-- SigLevel, LocalFileSigLevel, RemoteFileSigLevel
-- CacheDir, Architecture
-- Include
-- ParallelDownloads, DownloadUser, DisableSandbox
-- HoldPkg, IgnorePkg, IgnoreGroup
-- NoUpgrade, NoExtract
+- `RootDir`, `DBPath`, `LogFile`, `GPGDir`, `HookDir`, `CacheDir`
+- `SigLevel`, `LocalFileSigLevel`, `RemoteFileSigLevel`
+- `Architecture`, `Include`
+- `CheckSpace`, `DisableDownloadTimeout`
+- `ParallelDownloads`, `DownloadUser`, `DisableSandbox`
+- `HoldPkg`, `IgnorePkg`, `IgnoreGroup`
+- `NoUpgrade`, `NoExtract`
 
 `[repo]`:
 
-- Server, SigLevel, Usage, Include
+- `Server`, `SigLevel`, `Usage`, `Include`
 
-Waka config, first match wins:
+Waka config (first match wins):
 
 1. `$XDG_CONFIG_HOME/waka/waka.conf`
 2. `$HOME/.config/waka/waka.conf`
@@ -63,7 +125,11 @@ Waka config, first match wins:
 
 ```toml
 [waka]
-assume_yes = true
+assume_yes = false
+auto_remove = false
+fetch_country = ["US", "DE"]
+fetch_count = 5
+fetch_https_only = true
 ```
 
 ## License

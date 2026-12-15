@@ -11,6 +11,6 @@ pkgbase = waka-bin
 	provides = waka
 	conflicts = waka
 	source = waka-0.1.8-x86_64.tar.gz::https://github.com/Shisones/Waka/releases/download/v0.1.8/waka-0.1.8-x86_64.tar.gz
-	sha256sums = 23ace617dcc1b05a81d8e810b309d40f6785a11bab7953ecf58326a4ea21792b
+	sha256sums = 67d2c367038b5eb77859e133e2dbb361007badedc8004b296aeac242bd5a73d9
 
 pkgname = waka-bin

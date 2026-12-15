@@ -1,39 +1,68 @@
 # Waka
 
-A libalpm front-end for Arch Linux.
+A libalpm front-end for Arch Linux, inspired by nala.
+
+## Screenshots
+
+### Update
+![waka update](screenshots/update.png)
+
+### Upgrade
+![waka upgrade](screenshots/upgrade.png)
+
+### Install
+![waka install](screenshots/install.png)
+
+### Search
+![waka search](screenshots/search.png)
+
+### Package info
+![waka info](screenshots/info.png)
+
+### Mirror ranking (`waka fetch`)
+![waka fetch](screenshots/fetch.png)
+
+### Queries & history
+![waka owns, list, and history](screenshots/queries.png)
+
+### Help menu
+![waka help](screenshots/help.png)
 
 ## Installation
 
 ```
-git clone https://github.com/Shisones/waka
-cd waka
-cargo build --release
-sudo install -m755 target/release/waka /usr/local/bin/
+git clone https://github.com/Shisones/Waka
+cd Waka
+WAKA_GEN_DIR=target/assets cargo build --release
+sudo install -Dm755 target/release/waka /usr/local/bin/waka
 ```
 
-Or build the package:
+Or build the Arch package (includes bash/zsh/fish completions and the `waka.1` man page):
 
 ```
 makepkg -si
 ```
 
-Requires Rust, libalpm, and curl.
+Requires Rust and libalpm.
 
 ## Commands
 
 | Command | Description | pacman | Flags |
 |---|---|---|---|
-| update | Sync databases | -Sy | |
-| upgrade | Refresh and upgrade all packages | -Syu | --autoremove, -y |
-| install <pkg> | Install packages or local .pkg.tar.* files | -S | -y |
-| remove <pkg> | Remove packages, reverse dependencies, unused deps, and config files | -Rcns | -y |
-| autoremove | Remove orphaned packages | | -y |
-| clean | Clear the package cache | | --all, -y |
-| history | View transaction history | | -i <id> |
-| info <pkg> | Show package details | -Qi/-Si | |
-| search <term> | Search package names and descriptions | -Ss | |
-| list | List packages | -Qe | -i, -u |
-| fetch | Download a mirrorlist | | |
+| update | Sync databases | -Sy | -f |
+| upgrade | Refresh and upgrade all packages | -Syu | --autoremove, -f, --ignore <pkg>, -y |
+| install <pkg> | Install packages, groups, providers, or local .pkg.tar.* files | -S | --needed, --asdeps, -y |
+| remove <pkg> | Remove packages, groups, reverse deps, unused deps, and configs | -Rcns | -y |
+| autoremove | Remove orphaned packages | -Qdtq / -Rs | -y |
+| clean | Clear the package cache | -Sc | --all, -y |
+| history | View, inspect, undo, redo, or clear transaction history | | -i <id>, info, undo, redo, clear |
+| info <pkg> | Show package details (`pkg` or `repo/pkg`) | -Qi/-Si | |
+| search <term> | Search package names and descriptions | -Ss | -n, -i |
+| list | List packages | -Qe/-Q/-Qu/-Qdt/-Qm | -i, -u, -o, -f |
+| owns <path> | Find which package owns a file or command on PATH | -Qo | |
+| files <pkg> | List files owned by installed packages | -Ql | |
+| mark <pkg> | Change install reason of installed packages | -D | --asexplicit, --asdeps |
+| fetch | Benchmark and write the fastest Arch mirrors | | -c <cc>, -n <count>, --http, --auto, --dry-run |
 | meow | I beg, pls meow | | |
 
 ## Configuration
@@ -42,9 +71,10 @@ Waka reads `/etc/pacman.conf` directly.
 
 `[options]`:
 
+- RootDir, DBPath, LogFile, GPGDir, HookDir, CacheDir
 - SigLevel, LocalFileSigLevel, RemoteFileSigLevel
-- CacheDir, Architecture
-- Include
+- Architecture, Include
+- CheckSpace, DisableDownloadTimeout
 - ParallelDownloads, DownloadUser, DisableSandbox
 - HoldPkg, IgnorePkg, IgnoreGroup
 - NoUpgrade, NoExtract
@@ -63,7 +93,11 @@ Waka config, first match wins:
 
 ```toml
 [waka]
-assume_yes = true
+assume_yes = false
+auto_remove = false
+fetch_country = ["US", "DE"]
+fetch_count = 5
+fetch_https_only = true
 ```
 
 ## License

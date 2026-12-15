@@ -12,6 +12,8 @@ use std::sync::Mutex;
 struct ProgressBox {
     rendered: usize,
     tty: bool,
+    last_done: usize,
+    last_total: usize,
 }
 
 impl ProgressBox {
@@ -19,6 +21,8 @@ impl ProgressBox {
         Self {
             rendered: 0,
             tty: std::io::stdout().is_terminal(),
+            last_done: 0,
+            last_total: 0,
         }
     }
 
@@ -26,6 +30,12 @@ impl ProgressBox {
         if !self.tty {
             return;
         }
+        let done = done.min(total);
+        if total == self.last_total && done < self.last_done {
+            return;
+        }
+        self.last_done = done;
+        self.last_total = total;
         let w = draw::term_width();
         let pct = if total > 0 {
             (done as f64 / total as f64 * 100.0).min(100.0)
@@ -61,6 +71,7 @@ pub fn run(
     countries: &[String],
     count: Option<usize>,
     include_http: bool,
+    global: bool,
     auto: bool,
     dry_run: bool,
 ) -> Result<()> {
@@ -75,13 +86,20 @@ pub fn run(
     let _ = AlpmHandle::load_paths(&constants::pacman_conf());
     let config = Config::load()?;
 
-    let countries = if countries.is_empty() {
+    let countries = if countries.is_empty() && !global {
         config.waka.fetch_country
+    } else if global {
+        Vec::new()
     } else {
         countries.to_vec()
     };
     let https_only = !include_http && config.waka.fetch_https_only;
     let default_count = count.unwrap_or(config.waka.fetch_count).max(1);
+    let local_geo = if countries.is_empty() && !global {
+        mirror::detect_local_geo()
+    } else {
+        None
+    };
 
     let all = mirror::fetch_status(mirror::ARCH_MIRROR_STATUS_URL)?;
     let filter = MirrorFilter {
@@ -89,7 +107,15 @@ pub fn run(
         https_only,
         max_age_hours: 24,
     };
-    let candidates = mirror::filter_mirrors(all, &filter, Utc::now());
+    let max_probe = (default_count * 6).clamp(24, 40);
+    let candidates = mirror::select_candidates(
+        all,
+        &filter,
+        local_geo.as_ref(),
+        global,
+        max_probe,
+        Utc::now(),
+    );
     if candidates.is_empty() {
         return Err(anyhow::anyhow!(
             "no active mirrors matched the filter (try broadening --country or passing --http)"
@@ -97,17 +123,25 @@ pub fn run(
     }
 
     let proto_label = if https_only { "https" } else { "http/https" };
-    let subtitle = format!("{proto_label}, synced within 24h");
+    let scope_label = if !countries.is_empty() {
+        countries.join(",")
+    } else if global {
+        "global".to_string()
+    } else if let Some(ref geo) = local_geo {
+        format!("{} + nearby", geo.country_code)
+    } else {
+        "global".to_string()
+    };
+    let subtitle = format!("{scope_label}, {proto_label}, synced within 24h");
     let progress = Mutex::new(ProgressBox::new());
-    let max_probe = (default_count * 4).clamp(16, 30);
-    let ranked = mirror::benchmark_mirrors(&candidates, max_probe, |done, total| {
+    let ranked = mirror::benchmark_mirrors(&candidates, candidates.len(), |done, total| {
         if let Ok(mut box_ui) = progress.lock() {
             box_ui.update(done, total, &subtitle);
         }
     });
 
     if ranked.is_empty() {
-        return Err(anyhow::anyhow!("all candidate mirrors failed latency checks"));
+        return Err(anyhow::anyhow!("all candidate mirrors failed speed checks"));
     }
 
     let shown = ranked.len().min(default_count.max(10));

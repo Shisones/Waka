@@ -81,8 +81,8 @@ pub fn run(cli: cli::Cli) -> anyhow::Result<()> {
         }
         cli::Command::Clean { all, assume_yes } => commands::clean::run(all, assume_yes),
         cli::Command::History { id, action } => commands::history::run(id, action),
-        cli::Command::Fetch { country, count, http, auto, dry_run } => {
-            commands::fetch::run(&country, count, http, auto, dry_run)
+        cli::Command::Fetch { country, count, http, global, auto, dry_run } => {
+            commands::fetch::run(&country, count, http, global, auto, dry_run)
         }
         cli::Command::Meow => {
             println!("{CAT}");

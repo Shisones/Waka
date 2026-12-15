@@ -222,6 +222,10 @@ pub enum Command {
         #[arg(long)]
         http: bool,
 
+        /// Benchmark mirrors worldwide instead of prioritizing local region
+        #[arg(long)]
+        global: bool,
+
         /// Automatically write the fastest mirrors without prompting
         #[arg(long)]
         auto: bool,

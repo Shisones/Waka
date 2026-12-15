@@ -52,7 +52,7 @@ sudo install -Dm644 target/assets/waka.1 /usr/share/man/man1/waka.1
 
 ### Parallel mirror ranking
 
-`waka fetch` queries Arch's official mirror status feed, filters by active state, sync recency, protocol, and country (`-c`), benchmarks mirror latency in parallel, and writes `/etc/pacman.d/mirrorlist` atomically after backing up the existing file to `.bak`. Pass `--dry-run` to benchmark without root or `--auto` to write the fastest mirrors non-interactively.
+`waka fetch` queries Arch's official mirror status feed, auto-detects your local country offline from `/etc/localtime` and `zone1970.tab` (falling back to nearby countries and Worldwide CDNs, or all regions with `--global`), benchmarks real `core.db` download speed and latency in parallel, and writes `/etc/pacman.d/mirrorlist` atomically after backing up the existing file to `.bak`. Pass `--dry-run` to benchmark without root, `-c <cc>` to filter countries explicitly, or `--auto` to write the fastest mirrors non-interactively.
 
 ![waka fetch](screenshots/fetch.png)
 
@@ -87,7 +87,7 @@ Waka records transactions atomically to `/var/lib/waka/history.json` and falls b
 | owns <path> | Find which package owns a file or command on PATH | -Qo | |
 | files <pkg> | List files owned by installed packages | -Ql | |
 | mark <pkg> | Change install reason of installed packages | -D | --asexplicit, --asdeps |
-| fetch | Benchmark and write the fastest Arch mirrors | | -c <cc>, -n <count>, --http, --auto, --dry-run |
+| fetch | Benchmark and write the fastest Arch mirrors | | -c <cc>, -n <count>, --http, --global, --auto, --dry-run |
 | meow | I beg, pls meow | | |
 
 <details>

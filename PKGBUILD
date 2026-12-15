@@ -11,7 +11,7 @@ options=('!debug' '!lto')
 makedepends=('cargo')
 depends=('glibc' 'gcc-libs' 'pacman')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-sha256sums=('d4ebf71396bd91ffb9af57d9b4b07a883af2f04012767c876b752ec1b12defac')
+sha256sums=('1ffa4f359271211a7d130964a439e8c25ef2440447cde136edc541287c587514')
 
 prepare() {
     export RUSTUP_TOOLCHAIN=stable

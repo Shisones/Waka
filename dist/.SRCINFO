@@ -12,6 +12,6 @@ pkgbase = waka-bin
 	conflicts = waka
 	options = !debug
 	source = waka-0.2.0-x86_64.tar.gz::https://github.com/Shisones/Waka/releases/download/v0.2.0/waka-0.2.0-x86_64.tar.gz
-	sha256sums = 23ace617dcc1b05a81d8e810b309d40f6785a11bab7953ecf58326a4ea21792b
+	sha256sums = 4a6f12d067cc83b43834a33cae4f0b854ec7b6e4a4fbc7cccf614c8d8b1dab4b
 
 pkgname = waka-bin
